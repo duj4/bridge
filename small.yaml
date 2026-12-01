@@ -1,0 +1,23 @@
+service:
+  flush: 1
+  grace: 1
+  daemon: off
+  log_level: debug
+  scheduler.base: 1
+  scheduler.cap: 1
+
+pipeline:
+  inputs:
+    - name: dummy
+      tag: repro
+      dummy: '{"message":"Synthetic test log"}'
+      samples: 1
+
+  outputs:
+    - name: loki
+      match: repro
+      host: 127.0.0.1
+      port: 18087
+      uri: /loki/api/v1/push/small
+      labels: job=buffer-repro
+      retry_limit: 1
