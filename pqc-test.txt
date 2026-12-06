@@ -1,0 +1,102 @@
+
+package main
+
+import (
+	"crypto/tls"
+	"crypto/x509"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"runtime"
+	"time"
+)
+
+func main() {
+	endpoint := flag.String("url", "", "HTTPS endpoint")
+	caFile := flag.String("ca", "", "CA certificate")
+	certFile := flag.String("cert", "", "Client certificate")
+	keyFile := flag.String("key", "", "Client private key")
+	group := flag.String("group", "DEFAULT", "TLS key exchange group")
+	flag.Parse()
+
+	groups := map[string]tls.CurveID{
+		"X25519":             tls.X25519,
+		"X25519MLKEM768":      tls.X25519MLKEM768,
+		"SecP256r1MLKEM768":   tls.SecP256r1MLKEM768,
+		"SecP384r1MLKEM1024":  tls.SecP384r1MLKEM1024,
+	}
+
+	config := &tls.Config{
+		MinVersion: tls.VersionTLS13,
+		MaxVersion: tls.VersionTLS13,
+	}
+
+	if *group != "DEFAULT" {
+		id, ok := groups[*group]
+		if !ok {
+			log.Fatalf("Unsupported group: %s", *group)
+		}
+		config.CurvePreferences = []tls.CurveID{id}
+	}
+
+	if *caFile != "" {
+		pem, err := os.ReadFile(*caFile)
+		if err != nil {
+			log.Fatal(err)
+		}
+
+		roots := x509.NewCertPool()
+		if !roots.AppendCertsFromPEM(pem) {
+			log.Fatal("Failed to load CA certificate")
+		}
+		config.RootCAs = roots
+	}
+
+	if *certFile != "" || *keyFile != "" {
+		cert, err := tls.LoadX509KeyPair(*certFile, *keyFile)
+		if err != nil {
+			log.Fatal(err)
+		}
+		config.Certificates = []tls.Certificate{cert}
+	}
+
+	client := &http.Client{
+		Timeout: 10 * time.Second,
+		Transport: &http.Transport{
+			TLSClientConfig:   config,
+			DisableKeepAlives: true,
+		},
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+
+	fmt.Printf("Go Version: %s\n", runtime.Version())
+	fmt.Printf("Requested Group: %s\n", *group)
+
+	resp, err := client.Get(*endpoint)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer resp.Body.Close()
+
+	state := resp.TLS
+	fmt.Printf("Protocol: %s\n", tls.VersionName(state.Version))
+	fmt.Printf("Cipher Suite: %s\n", tls.CipherSuiteName(state.CipherSuite))
+	fmt.Printf("Negotiated Group: %s (0x%04x)\n",
+		state.CurveID, uint16(state.CurveID))
+	fmt.Printf("Handshake Complete: %t\n", state.HandshakeComplete)
+	fmt.Printf("Certificate Verified: %t\n", len(state.VerifiedChains) > 0)
+	fmt.Printf("Session Resumed: %t\n", state.DidResume)
+	fmt.Printf("HTTP Status: %s\n", resp.Status)
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Printf("Response: %s\n", body)
+}
+
