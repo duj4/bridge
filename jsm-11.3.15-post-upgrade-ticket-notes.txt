@@ -1,0 +1,73 @@
+Title: Unexpected issue count increase and potential duplicate issue creation after upgrading JSM from 10.3.25 to 11.3.15
+
+Suggested priority: P2 / High (subject to actual business impact)
+
+Hi Atlassian Support,
+
+We have upgraded our production Jira Service Management Data Center environment from 10.3.25 to 11.3.15 on December 11, 2026. During our post-upgrade validation, we identified an unexpected increase in the issue count and potential duplicate issue creation.
+
+Environment
+- Product: Jira Service Management Data Center
+- Previous version: 10.3.25
+- Current version: 11.3.15
+- Database: PostgreSQL 17.11
+- Java: OpenJDK 21
+- Cluster: Two nodes
+- Indexing engine: Lucene
+
+Upgrade Procedure and Observations
+1. Removed upgrade.reindex.allowed=false from the Jira configuration.
+2. Upgraded and started node1.
+3. Encountered the known Lucene DocValues type incompatibility issue during startup.
+4. Upgraded the third-party applications and performed a full re-index.
+5. Moved the existing local index directory on node2 and started the node.
+6. Observed missing cluster monitoring statistics on node1.
+7. Stopped node1, moved its local index directory, and restarted it.
+8. During startup, observed repeated index schema rebuilding messages and index lock timeout errors:
+
+   Rebuilding schema for index issues
+   Wait attempt timed out - waited 30000 milliseconds
+
+Both nodes are now running, and their cluster monitoring statistics are available.
+
+Unexpected Data Increase
+
+During the post-upgrade validation, our SRE team identified an unexpected increase of approximately 2,000 items compared with the pre-upgrade baseline.
+
+No new business data was expected to be created during the maintenance window.
+
+We performed read-only database queries against the jiraissue table and confirmed that new issues were created after the application became available.
+
+In particular:
+- 62 issues were created by our ITSM integration service account after 21:56 (UTC+8).
+- 19 groups of issues had identical summaries.
+- Several issues with identical summaries were created within milliseconds or seconds of each other.
+- The affected issues were primarily associated with Grafana alerts and Spectrum incidents.
+
+These records have distinct issue IDs and issue keys, confirming that at least some actual new database records exist, rather than merely duplicate Lucene documents.
+
+However, we have not yet established whether these newly created issues account for the entire discrepancy of approximately 2,000 items, or whether the issues with identical summaries represent duplicate upstream events.
+
+Assistance Required
+
+Could you please help us investigate the following?
+
+1. Are there any known issues in JSM 11.3.15 related to duplicate issue creation, index recovery, or cluster synchronization following an upgrade from Jira 10.x?
+2. Could the Lucene index schema rebuilding and index lock timeout errors cause issue creation requests to be committed successfully to the database while returning an error or timeout to the API client, potentially resulting in duplicate submissions?
+3. Could the full re-index expose previously unindexed issues and consequently explain part of the difference between the pre-upgrade and post-upgrade issue counts?
+4. What is the recommended procedure to verify database and index consistency across both cluster nodes?
+5. What additional logs, database queries, or diagnostic information would you recommend collecting to determine the root cause?
+
+As this is our production environment, we would appreciate your assistance in investigating this potential data integrity issue as a priority.
+
+We can provide support ZIP files from both nodes, relevant application and access logs, and sanitized database query results.
+
+Thank you.
+
+Suggested attachments (sanitize before uploading):
+- Support ZIP from each node
+- atlassian-jira.log from both nodes during the upgrade
+- HTTP access logs from both nodes
+- Pre- and post-upgrade issue counts and sanitized database query results
+- DocValues error and IndexLock timeout log excerpts
+- Screenshot of the recovered cluster monitoring page
