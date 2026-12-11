@@ -48,6 +48,16 @@ These records have distinct issue IDs and issue keys, confirming that at least s
 
 However, we have not yet established whether these newly created issues account for the entire discrepancy of approximately 2,000 items, or whether the issues with identical summaries represent duplicate upstream events.
 
+Additional Finding - Internal Scheduled Job
+
+During our investigation, we also identified an internally developed backend scheduled job that was running during the period under investigation. Each execution of this job generates a large volume of database writes.
+
+We are investigating whether this workload contributed to the unexpected increase in item counts, directly or indirectly, or increased database and indexing contention during the post-upgrade recovery period.
+
+As an immediate isolation measure, we are planning to temporarily stop this job and monitor the issue creation rate, database activity, index consistency, and recurrence of index lock timeout errors on both nodes. The outcome of this test is not yet available.
+
+At this stage, we have not established whether the job writes to Jira issue-related tables, creates issues through Jira APIs, or is responsible for any of the potentially duplicate incidents. We have also not established a causal relationship between this job and the approximately 2,000-item discrepancy.
+
 Assistance Required
 
 Could you please help us investigate the following?
@@ -57,6 +67,8 @@ Could you please help us investigate the following?
 3. Could the full re-index expose previously unindexed issues and consequently explain part of the difference between the pre-upgrade and post-upgrade issue counts?
 4. What is the recommended procedure to verify database and index consistency across both cluster nodes?
 5. What additional logs, database queries, or diagnostic information would you recommend collecting to determine the root cause?
+
+6. Could a concurrent high-volume database-write workload contribute to the observed indexing or DBR delays, API response timeouts, or unexpected issue creation? What diagnostics would you recommend to distinguish the effects of this scheduled job from application-level defects or upstream retries?
 
 As this is our production environment, we would appreciate your assistance in investigating this potential data integrity issue as a priority.
 
