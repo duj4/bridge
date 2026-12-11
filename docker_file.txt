@@ -1,0 +1,6 @@
+FROM busybox:1.38.0-musl
+WORKDIR /app
+COPY loki-cmdb-syncer /app/loki-cmdb-syncer
+RUN mkdir -p /app/tls && chmod 755 /app/loki-cmdb-syncer
+ENTRYPOINT ["/app/loki-cmdb-syncer"]
+

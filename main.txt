@@ -1,0 +1,601 @@
+package main
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	coreclient "k8s.io/client-go/kubernetes/typed/core/v1"
+	"sigs.k8s.io/yaml"
+)
+
+// vars and configs
+var (
+	caCertPath     = "/app/tls/ca.crt"
+	clientCertPath = "/app/tls/tls.crt"
+	clientKeyPath  = "/app/tls/tls.key"
+)
+
+type Config struct {
+	CMDBAPIURL          string
+	CMDBPageSize        int
+	CACertPath          string
+	ClientCertPath      string
+	ClientKeyPath       string
+	Building            string
+	Environment         string
+	DeployedLegalEntity string
+	HTTPTimeout         time.Duration
+}
+
+// Load config
+func loadConfig() (Config, error) {
+	cfg := Config{
+		CMDBAPIURL:          strings.TrimSpace(os.Getenv("CMDBAPIURL")),
+		CMDBPageSize:        100,
+		CACertPath:          caCertPath,
+		ClientCertPath:      clientCertPath,
+		ClientKeyPath:       clientKeyPath,
+		Building:            strings.TrimSpace(os.Getenv("BUILDING")),
+		Environment:         strings.TrimSpace(os.Getenv("ENVIRONMENT")),
+		DeployedLegalEntity: strings.TrimSpace(os.Getenv("DEPLOYED_LEGAL_ENTITY")),
+		HTTPTimeout:         15 * time.Second,
+	}
+
+	if cfg.CMDBAPIURL == "" {
+		return Config{}, fmt.Errorf("CMDBAPIURL is empty")
+	}
+
+	return cfg, nil
+}
+
+// CMDB structs
+type CMDBResponse struct {
+	Meta    CMDBMeta     `json:"meta"`
+	Objects []CMDBObject `json:"objects"`
+}
+
+type CMDBMeta struct {
+	TotalPages int `json:"totalPages"`
+}
+
+type CMDBObject struct {
+	Attrs CMDBAttrs `json:"attrs"`
+	Label string    `json:"label"`
+}
+
+type CMDBAttrs struct {
+	TenantID    string `json:"TenantID"`
+	Retention   string `json:"Retention"`
+	LocalConfig string `json:"LocalConfig"`
+	SystemID_RW string `json:"SystemID_RW"`
+	SystemID_RO string `json:"SystemID_RO"`
+	Ticket      string `json:"Ticket"`
+}
+
+// Runtime structs
+type RuntimeConfig struct {
+	Overrides map[string]TenantOverride `json:"overrides"`
+}
+
+type TenantOverride map[string]interface{}
+
+// TenantMapping struct
+type TenantMapping struct {
+	SystemID_RW []string `json:"SystemID_RW"`
+	SystemID_RO []string `json:"SystemID_RO"`
+	Ticket      []string `json:"Ticket"`
+}
+
+// Main entry
+func main() {
+	if err := run(); err != nil {
+		logF("ERROR", "%v", err)
+		os.Exit(1)
+	}
+}
+
+// Core flow
+func run() error {
+	cfg, err := loadConfig()
+	if err != nil {
+		return err
+	}
+
+	runID := time.Now().Unix()
+	logF("INFO", "starting syncing from CMDB (runID=%d)", runID)
+
+	client, err := createHTTPClient(cfg)
+	if err != nil {
+		return fmt.Errorf("failed to create HTTP client: %v", err)
+	}
+
+	return syncOnce(context.Background(), cfg, client, loadInClusterConfigMaps)
+}
+
+func syncOnce(ctx context.Context, cfg Config, client *http.Client, loadConfigMaps func() (coreclient.ConfigMapInterface, error)) error {
+	cmdbCtx, cancelFetch := context.WithTimeout(ctx, 2*time.Minute)
+	objects, err := fetchAllTenantsPage(cmdbCtx, client, cfg)
+	cancelFetch()
+	if err != nil {
+		return fmt.Errorf("failed to fetch CMDB data: %v", err)
+	}
+
+	// CMDB signal
+	isCMDBEmpty := len(objects) == 0
+	logF("INFO", "CMDB fetched: totalObjects=%d isEmpty=%v", len(objects), isCMDBEmpty)
+
+	configMaps, err := loadConfigMaps()
+	if err != nil {
+		return err
+	}
+
+	kubeCtx, cancelKube := context.WithTimeout(ctx, kubernetesStageTimeout)
+	defer cancelKube()
+
+	// LKG state: derived from existing ConfigMaps
+	runtimeState, err := getConfigMapState(kubeCtx, configMaps, runtimeConfigMapName, runtimeDataKey)
+	if err != nil {
+		return fmt.Errorf("get runtime CM failed: %w", err)
+	}
+
+	mappingState, err := getConfigMapState(kubeCtx, configMaps, mappingConfigMapName, mappingDataKey)
+	if err != nil {
+		return fmt.Errorf("get tenant mapping CM failed: %w", err)
+	}
+
+	hasRuntime := runtimeState.raw != nil
+	hasTenantMapping := mappingState.raw != nil
+
+	logF("INFO", "existing loki-runtime-config: exists=%v hasLKG=%v size=%d", runtimeState.exists, hasRuntime, len(runtimeState.raw))
+	logF("INFO", "existing loki-tenant-mapping: exists=%v hasLKG=%v size=%d", mappingState.exists, hasTenantMapping, len(mappingState.raw))
+
+	// runtime-config bytes
+	logF("INFO", "building loki-runtime-config")
+	runtimeBytes, err := buildRuntimeConfigYAML(objects, hasRuntime, isCMDBEmpty)
+	if err != nil {
+		return err
+	}
+
+	isRuntimeEmpty := runtimeBytes == nil || len(runtimeBytes) == 0
+	if isRuntimeEmpty {
+		explainEmpty("loki-runtime-config", isCMDBEmpty)
+	} else {
+		logF("INFO", "loki-runtime-config generated size=%d", len(runtimeBytes))
+	}
+
+	// tenantMapping bytes
+	logF("INFO", "building loki-tenant-mapping")
+	tenantMappingBytes, err := buildTenantMappingJSON(objects, hasTenantMapping, isCMDBEmpty)
+	if err != nil {
+		return err
+	}
+
+	isMappingEmpty := tenantMappingBytes == nil || len(tenantMappingBytes) == 0
+	if isMappingEmpty {
+		explainEmpty("loki-tenant-mapping", isCMDBEmpty)
+	} else {
+		logF("INFO", "loki-tenant-mapping generated size=%d", len(tenantMappingBytes))
+	}
+
+	// build configmaps only when raw content needs to be updated
+	runtimeApplied := false
+	if runtimeBytes != nil {
+		applied, err := applyWithDiff(kubeCtx, configMaps, runtimeConfigMapName, runtimeDataKey, runtimeState, runtimeBytes)
+		if err != nil {
+			return err
+		}
+		runtimeApplied = applied
+	} else {
+		logF("INFO", "skip loki-runtime-config configmap update.")
+	}
+
+	tenantApplied := false
+	if tenantMappingBytes != nil {
+		applied, err := applyWithDiff(kubeCtx, configMaps, mappingConfigMapName, mappingDataKey, mappingState, tenantMappingBytes)
+		if err != nil {
+			return err
+		}
+		tenantApplied = applied
+	} else {
+		logF("INFO", "skip loki-tenant-mapping configmap update.")
+	}
+
+	logF("INFO", "sync summary: cmdbEmpty=%v runtimeApplied=%v tenantApplied=%v", isCMDBEmpty, runtimeApplied, tenantApplied)
+	return nil
+}
+
+// createHTTPClient creates http client to connect CMDB API
+func createHTTPClient(cfg Config) (*http.Client, error) {
+	if cfg.CACertPath == "" || cfg.ClientCertPath == "" || cfg.ClientKeyPath == "" {
+		return nil, fmt.Errorf("TLS required but no cert provided")
+	}
+
+	caCert, err := os.ReadFile(cfg.CACertPath)
+	if err != nil {
+		return nil, fmt.Errorf("Read CA cert failed: %w", err)
+	}
+
+	caPool := x509.NewCertPool()
+	if ok := caPool.AppendCertsFromPEM(caCert); !ok {
+		return nil, fmt.Errorf("Failed to append CA cert")
+	}
+
+	cert, err := tls.LoadX509KeyPair(cfg.ClientCertPath, cfg.ClientKeyPath)
+	if err != nil {
+		return nil, fmt.Errorf("Load client cert/key pair failed: %w", err)
+	}
+
+	tlsConfig := &tls.Config{
+		RootCAs:      caPool,
+		Certificates: []tls.Certificate{cert},
+		MinVersion:   tls.VersionTLS12,
+	}
+
+	return &http.Client{
+		Transport: &http.Transport{
+			TLSClientConfig: tlsConfig,
+		},
+		Timeout: cfg.HTTPTimeout,
+	}, nil
+}
+
+// fetchAllTenantsPage handles the CMDB response pagination
+func fetchAllTenantsPage(ctx context.Context, client *http.Client, cfg Config) ([]CMDBObject, error) {
+	var all []CMDBObject
+	page := 1
+
+	logF("INFO", "start fetching CMDB data")
+
+	for {
+		logF("DEBUG", "fetch page=%d", page)
+
+		reqURL, err := buildRequestURL(cfg, page)
+		if err != nil {
+			return nil, err
+		}
+
+		resp, err := fetchPage(ctx, client, reqURL)
+		if err != nil {
+			logF("ERROR", "fetch page failed: page=%d err=%v", page, err)
+			return nil, err
+		}
+
+		logF("DEBUG", "page=%d objects=%d totalPages=%d", page, len(resp.Objects), resp.Meta.TotalPages)
+
+		all = append(all, resp.Objects...)
+
+		if resp.Meta.TotalPages == 0 || page >= resp.Meta.TotalPages {
+			break
+		}
+
+		page++
+	}
+
+	logF("INFO", "CMDB fetch complete: totalObjects=%d pages=%d", len(all), page)
+
+	return all, nil
+}
+
+// fetchPage calls the CMDB API
+func fetchPage(ctx context.Context, client *http.Client, reqURL string) (*CMDBResponse, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Set("accept", "application/json")
+
+	res, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+
+	if res.StatusCode < 200 || res.StatusCode >= 400 {
+		body, _ := io.ReadAll(res.Body)
+		return nil, fmt.Errorf("CMDB http %d: %s", res.StatusCode, string(body))
+	}
+
+	var out CMDBResponse
+	if err := json.NewDecoder(res.Body).Decode(&out); err != nil {
+		return nil, err
+	}
+
+	return &out, nil
+}
+
+// buildRequestURL constructs URL to call CMDB API
+func buildRequestURL(cfg Config, page int) (string, error) {
+	baseURL, err := url.ParseRequestURI(cfg.CMDBAPIURL)
+	if err != nil {
+		return "", err
+	}
+
+	params := url.Values{}
+	params.Set("schemaName", "IT Asset")
+	params.Set("childType", "false")
+	params.Set("pageSize", strconv.Itoa(cfg.CMDBPageSize))
+	params.Set("page", strconv.Itoa(page))
+	params.Set("objectType", "Logging")
+	params.Add("attrsInclude", "TenantID")
+	params.Add("attrsInclude", "Retention")
+	params.Add("attrsInclude", "LocalConfig")
+	params.Add("attrsInclude", "SystemID_RW")
+	params.Add("attrsInclude", "SystemID_RO")
+	params.Add("attrsInclude", "Ticket")
+	params.Set("iql", buildIQL(cfg))
+
+	baseURL.RawQuery = params.Encode()
+
+	return baseURL.String(), err
+}
+
+// buildIQL sets the IQL clause
+func buildIQL(cfg Config) string {
+	buildings := splitAndQuote(cfg.Building)
+	envs := splitAndQuote(cfg.Environment)
+
+	return fmt.Sprintf(
+		`"Building" IN (%s) and "Environment" IN (%s) and "DeployedLegalEntity"="%s" and "Operational Status"="Operational"`,
+		strings.Join(buildings, ","),
+		strings.Join(envs, ","),
+		cfg.DeployedLegalEntity,
+	)
+}
+
+// splitAndQuote process the parameters for IQL
+func splitAndQuote(input string) []string {
+	items := strings.Split(input, ",")
+	var result []string
+
+	for _, v := range items {
+		trimmed := strings.TrimSpace(v)
+		if trimmed != "" {
+			result = append(result, fmt.Sprintf(`"%s"`, trimmed))
+		}
+	}
+
+	return result
+}
+
+// detectNamespace retrieves namespace infor
+func detectNamespace() (string, error) {
+	// read namespace from ENV, for test
+	if ns := strings.TrimSpace(os.Getenv("NAMESPACE")); ns != "" {
+		return ns, nil
+	}
+
+	// read namespace from CKS file
+	const nsFile = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
+
+	data, err := os.ReadFile(nsFile)
+	if err != nil {
+		return "", fmt.Errorf("failed to detect namespace: %w", err)
+	}
+
+	ns := strings.TrimSpace(string(data))
+	if ns == "" {
+		return "", fmt.Errorf("namespace file %s is empty", nsFile)
+	}
+
+	return ns, nil
+}
+
+// decideEmptyBehavior determines how to handle empty config based on:
+// CMDB signal (isCMDBEmpty)
+// Local LKG state (hasExisting)
+func decideEmptyBehavior(hasExisting, isCMDBEmpty bool) (generateEmpty, skip bool) {
+	// bootstrap
+	if !hasExisting && isCMDBEmpty {
+		return true, false
+	}
+
+	// regression protection
+	if hasExisting && isCMDBEmpty {
+		return false, true
+	}
+
+	return false, true
+}
+
+// buildRuntimeConfig populate the RuntimeConfig data
+func buildRuntimeConfigYAML(objects []CMDBObject, hasExisting, isCMDBEmpty bool) ([]byte, error) {
+	overrides := make(map[string]TenantOverride)
+
+	for _, obj := range objects {
+		tenant := strings.TrimSpace(obj.Attrs.TenantID)
+		ret := strings.TrimSpace(obj.Attrs.Retention)
+		localCfg := strings.TrimSpace(obj.Attrs.LocalConfig)
+
+		if tenant == "" {
+			continue
+		}
+
+		override := make(TenantOverride)
+
+		// process Retention
+		if ret != "" {
+			if parsedVal, ok := parseRetentionPeriod(ret); ok {
+				override["retention_period"] = parsedVal
+			} else {
+				logF("WARN", "invalid Retention for tenant %s: %s", tenant, ret)
+			}
+		}
+
+		// process LocalConfig
+		if localCfg != "" {
+			normalized := normalizeLocalConfig(localCfg)
+
+			var parsed map[string]interface{}
+
+			if err := yaml.Unmarshal([]byte(normalized), &parsed); err != nil {
+				logF("WARN", "invalid LocalConfig for tenant %s: %v\nraw:%s\nnormalized: %s", tenant, err, localCfg, normalized)
+			} else {
+				for k, v := range parsed {
+					override[k] = v
+				}
+			}
+		}
+
+		if len(override) > 0 {
+			overrides[tenant] = override
+		}
+	}
+
+	if len(overrides) == 0 {
+		genEmpty, skip := decideEmptyBehavior(hasExisting, isCMDBEmpty)
+
+		if genEmpty {
+			logF("INFO", "bootstrap: empty CMDB, generating empty loki-runtime-config")
+			return yaml.Marshal(
+				RuntimeConfig{
+					Overrides: map[string]TenantOverride{},
+				},
+			)
+		}
+
+		if skip {
+			logF("INFO", "skip loki-runtime-config update (empty + LKG protection)")
+			return nil, nil
+		}
+	}
+
+	return yaml.Marshal(
+		RuntimeConfig{
+			Overrides: overrides,
+		},
+	)
+}
+
+// parseRetentionPeriod handles the value of retention_period
+func parseRetentionPeriod(input string) (string, bool) {
+	input = strings.TrimSpace(strings.ToLower(input))
+
+	if input == "" {
+		return "", false
+	}
+
+	// pure number, like 365
+	if n, err := strconv.Atoi(input); err == nil && n > 0 {
+		return fmt.Sprintf("%dd", n), true
+	}
+
+	// 365d
+	if strings.HasSuffix(input, "d") {
+		num := strings.TrimSuffix(input, "d")
+		if n, err := strconv.Atoi(num); err == nil && n > 0 {
+			return fmt.Sprintf("%dd", n), true
+		}
+	}
+
+	return "", false
+}
+
+// normalizeLocalConfig parses the LocalConfig string
+func normalizeLocalConfig(input string) string {
+	parts := strings.Split(input, ",")
+	var result []string
+	for i := 0; i < len(parts); i++ {
+		result = append(result, strings.TrimSpace(parts[i]))
+	}
+	return strings.Join(result, "\n")
+}
+
+func buildTenantMappingJSON(objects []CMDBObject, hasExisting, isCMDBEmpty bool) ([]byte, error) {
+	mapping := make(map[string]TenantMapping)
+
+	for _, obj := range objects {
+		tenant := strings.TrimSpace(obj.Attrs.TenantID)
+		if tenant == "" {
+			continue
+		}
+
+		mapping[tenant] = TenantMapping{
+			SystemID_RW: splitAndTrim(obj.Attrs.SystemID_RW),
+			SystemID_RO: splitAndTrim(obj.Attrs.SystemID_RO),
+			Ticket:      splitAndTrim(obj.Attrs.Ticket),
+		}
+	}
+
+	if len(mapping) == 0 {
+		genEmpty, skip := decideEmptyBehavior(hasExisting, isCMDBEmpty)
+
+		if genEmpty {
+			logF("INFO", "bootstrap: empty CMDB, generating empty loki-tenant-mapping")
+			return json.MarshalIndent(map[string]TenantMapping{}, "", "  ")
+		}
+
+		if skip {
+			logF("WARN", "skip loki-tenant-mapping update (empty + LKG protection)")
+			return nil, nil
+		}
+	}
+
+	// JSON marshal
+	data, err := json.MarshalIndent(mapping, "", "  ")
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal loki-tenant-mapping JSON: %w", err)
+	}
+
+	// check JSON format
+	var tmp map[string]TenantMapping
+	if err := json.Unmarshal(data, &tmp); err != nil {
+		return nil, fmt.Errorf("invalid generated JSON: %w", err)
+	}
+
+	return data, nil
+}
+
+// splitAndTrim parses systemid and ticket
+func splitAndTrim(input string) []string {
+	if strings.TrimSpace(input) == "" {
+		return []string{}
+	}
+
+	items := strings.Split(input, ",")
+	var result []string
+
+	for _, v := range items {
+		trimmed := strings.TrimSpace(v)
+		if trimmed != "" {
+			result = append(result, trimmed)
+		}
+	}
+
+	if len(result) == 0 {
+		return []string{}
+	}
+
+	return result
+}
+
+// logF formats log output in a structured way
+func logF(level, format string, args ...any) {
+	fmt.Fprintf(
+		os.Stdout,
+		"%s [%s] [CMDB Syncer] %s\n",
+		time.Now().Format(time.RFC3339),
+		level,
+		fmt.Sprintf(format, args...),
+	)
+}
+
+// explainEmpty logs semantic meaning when generated config is empty
+func explainEmpty(component string, isCMDBEmpty bool) {
+	if isCMDBEmpty {
+		logF("WARN", "%s empty: CMDB empty (bootstrap or cleanup)", component)
+	} else {
+		logF("ERROR", "%s empty: CMDB has data but no valid config generated (invalid data)", component)
+	}
+}
+
