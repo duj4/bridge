@@ -1,85 +1,51 @@
-Title: Unexpected issue count increase and potential duplicate issue creation after upgrading JSM from 10.3.25 to 11.3.15
+To clarify, the scheduled tasks mentioned previously are Automation for Jira rules developed internally to synchronize asset data from various infrastructure systems into our CMDB.
 
-Suggested priority: P2 / High (subject to actual business impact)
+These rules are responsible for processing and synchronizing large volumes of asset data.
 
-Hi Atlassian Support,
+During the incident, we performed the following mitigation steps:
 
-We have upgraded our production Jira Service Management Data Center environment from 10.3.25 to 11.3.15 on December 11, 2026. During our post-upgrade validation, we identified an unexpected increase in the issue count and potential duplicate issue creation.
+    Temporarily disabled most of the CMDB synchronization automation rules.
 
-Environment
-- Product: Jira Service Management Data Center
-- Previous version: 10.3.25
-- Current version: 11.3.15
-- Database: PostgreSQL 17.11
-- Java: OpenJDK 21
-- Cluster: Two nodes
-- Indexing engine: Lucene
+    Identified and removed the duplicate Assets objects created during the upgrade window.
 
-Upgrade Procedure and Observations
-1. Removed upgrade.reindex.allowed=false from the Jira configuration.
-2. Upgraded and started node1.
-3. Encountered the known Lucene DocValues type incompatibility issue during startup.
-4. Upgraded the third-party applications and performed a full re-index.
-5. Moved the existing local index directory on node2 and started the node.
-6. Observed missing cluster monitoring statistics on node1.
-7. Stopped node1, moved its local index directory, and restarted it.
-8. During startup, observed repeated index schema rebuilding messages and index lock timeout errors:
+    Re-enabled the automation rules that had been temporarily disabled after the environment stabilized.
 
-   Rebuilding schema for index issues
-   Wait attempt timed out - waited 30000 milliseconds
+So far, we have not observed any recurrence of the duplicate object creation issue following the re-enablement of these rules.
 
-Both nodes are now running, and their cluster monitoring statistics are available.
+This raises the question of whether the unexpected object creation was related to a temporary Assets initialization, indexing, or synchronization issue during the upgrade and cluster recovery period.
 
-Unexpected Data Increase
+We are also investigating whether the automation rules or their downstream integrations rely on AQL searches to determine whether an existing object should be updated or a new object should be created.
 
-During the post-upgrade validation, our SRE team identified an unexpected increase of approximately 2,000 items compared with the pre-upgrade baseline.
+The approximately 2,000–3,000 duplicate items identified by our SRE team were Assets objects, not Jira issues.
 
-No new business data was expected to be created during the maintenance window.
+The affected objects were identified within our IT Asset object schema using the following AQL query:
 
-We performed read-only database queries against the jiraissue table and confirmed that new issues were created after the application became available.
+"Created" >= 2026-12-11T19:30:00
+AND "Created" <= 2026-12-11T23:30:00
+AND object NOT HAVING inR()
+ORDER BY "Created" ASC
 
-In particular:
-- 62 issues were created by our ITSM integration service account after 21:56 (UTC+8).
-- 19 groups of issues had identical summaries.
-- Several issues with identical summaries were created within milliseconds or seconds of each other.
-- The affected issues were primarily associated with Grafana alerts and Spectrum incidents.
+The query identifies objects created during the maintenance window without inbound references.
 
-These records have distinct issue IDs and issue keys, confirming that at least some actual new database records exist, rather than merely duplicate Lucene documents.
+The objects identified as duplicates have subsequently been removed, and the same query currently returns no results.
 
-However, we have not yet established whether these newly created issues account for the entire discrepancy of approximately 2,000 items, or whether the issues with identical summaries represent duplicate upstream events.
+Your finding of 3,955 successful Assets object creation requests, including 102 on node1 and 3,853 on node2, is particularly relevant to our investigation.
 
-Additional Finding - Internal Scheduled Job
 
-During our investigation, we also identified an internally developed backend scheduled job that was running during the period under investigation. Each execution of this job generates a large volume of database writes.
+Given the initial index recovery and application initialization failures on node1, and the fact that the duplicate object creation issue has not been observed again after the environment stabilized and the automation rules were re-enabled, could you please help us investigate the following?
 
-We are investigating whether this workload contributed to the unexpected increase in item counts, directly or indirectly, or increased database and indexing contention during the post-upgrade recovery period.
+Is Assets index initialization and recovery independent of Jira issue index recovery?
 
-As an immediate isolation measure, we are planning to temporarily stop this job and monitor the issue creation rate, database activity, index consistency, and recurrence of index lock timeout errors on both nodes. The outcome of this test is not yet available.
+Can Assets REST APIs accept object creation requests before Assets indexing and initialization are fully completed?
 
-At this stage, we have not established whether the job writes to Jira issue-related tables, creates issues through Jira APIs, or is responsible for any of the potentially duplicate incidents. We have also not established a causal relationship between this job and the approximately 2,000-item discrepancy.
+Could an incomplete or inconsistent Assets index cause AQL searches to return incomplete results, potentially causing CMDB synchronization rules to create duplicate objects instead of updating existing ones?
 
-Assistance Required
+Could an Assets indexing or synchronization issue on one cluster node affect Assets search results on another node?
 
-Could you please help us investigate the following?
+Are there any known defects in JSM 11.3.15 related to these scenarios?
 
-1. Are there any known issues in JSM 11.3.15 related to duplicate issue creation, index recovery, or cluster synchronization following an upgrade from Jira 10.x?
-2. Could the Lucene index schema rebuilding and index lock timeout errors cause issue creation requests to be committed successfully to the database while returning an error or timeout to the API client, potentially resulting in duplicate submissions?
-3. Could the full re-index expose previously unindexed issues and consequently explain part of the difference between the pre-upgrade and post-upgrade issue counts?
-4. What is the recommended procedure to verify database and index consistency across both cluster nodes?
-5. What additional logs, database queries, or diagnostic information would you recommend collecting to determine the root cause?
+Could you review the Assets search requests preceding the 3,955 successful object creation requests to identify any failed searches, timeouts, or other relevant errors?
 
-6. Could a concurrent high-volume database-write workload contribute to the observed indexing or DBR delays, API response timeouts, or unexpected issue creation? What diagnostics would you recommend to distinguish the effects of this scheduled job from application-level defects or upstream retries?
+We would also appreciate your recommendations on how to verify Assets readiness before resuming CMDB synchronization automation rules and integration traffic following a cluster restart or version upgrade.
 
-As this is our production environment, we would appreciate your assistance in investigating this potential data integrity issue as a priority.
-
-We can provide support ZIP files from both nodes, relevant application and access logs, and sanitized database query results.
-
-Thank you.
-
-Suggested attachments (sanitize before uploading):
-- Support ZIP from each node
-- atlassian-jira.log from both nodes during the upgrade
-- HTTP access logs from both nodes
-- Pre- and post-upgrade issue counts and sanitized database query results
-- DocValues error and IndexLock timeout log excerpts
-- Screenshot of the recovered cluster monitoring page
+Thank you again for your support.
