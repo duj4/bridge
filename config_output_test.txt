@@ -1,0 +1,70 @@
+package main
+
+import "testing"
+
+func TestGeneratedConfigMatchesRecovery(t *testing.T) {
+	objects := []CMDBObject{
+		{Attrs: CMDBAttrs{
+			TenantID: "zeta", Retention: "14",
+			SystemID_RW: "earlier-id", Ticket: "earlier-ticket",
+		}},
+		{Attrs: CMDBAttrs{
+			TenantID: " alpha ", Retention: " 007D ",
+			LocalConfig: "ingestion_rate_mb: 4, deletion_mode: filter-and-delete",
+			SystemID_RW: " sys-a, , sys-b ", Ticket: "T-1, T-2",
+		}},
+		{Attrs: CMDBAttrs{
+			TenantID: "zeta", Retention: "0", LocalConfig: "invalid: [",
+			SystemID_RO: " sys-c ",
+		}},
+		{Attrs: CMDBAttrs{TenantID: " ", Retention: "30"}},
+	}
+
+	wantRuntime := `overrides:
+  alpha:
+    deletion_mode: filter-and-delete
+    ingestion_rate_mb: 4
+    retention_period: 7d
+  zeta:
+    retention_period: 14d
+`
+	wantMapping := `{
+  "alpha": {
+    "SystemID_RW": [
+      "sys-a",
+      "sys-b"
+    ],
+    "SystemID_RO": [],
+    "Ticket": [
+      "T-1",
+      "T-2"
+    ]
+  },
+  "zeta": {
+    "SystemID_RW": [],
+    "SystemID_RO": [
+      "sys-c"
+    ],
+    "Ticket": []
+  }
+}`
+	runtime, err := buildRuntimeConfigYAML(objects, true, false)
+	if err != nil || string(runtime) != wantRuntime {
+		t.Fatalf("runtime bytes = %q, err = %v; want %q", runtime, err, wantRuntime)
+	}
+	mapping, err := buildTenantMappingJSON(objects, true, false)
+	if err != nil || string(mapping) != wantMapping {
+		t.Fatalf("mapping bytes = %q, err = %v; want %q", mapping, err, wantMapping)
+	}
+}
+
+func TestEmptyConfigMatchesRecovery(t *testing.T) {
+	runtime, err := buildRuntimeConfigYAML(nil, false, true)
+	if err != nil || string(runtime) != "overrides: {}\n" {
+		t.Fatalf("empty runtime bytes = %q, err = %v", runtime, err)
+	}
+	mapping, err := buildTenantMappingJSON(nil, false, true)
+	if err != nil || string(mapping) != "{}" {
+		t.Fatalf("empty mapping bytes = %q, err = %v", mapping, err)
+	}
+}

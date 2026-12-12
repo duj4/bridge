@@ -1,0 +1,95 @@
+package main
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"slices"
+	"testing"
+)
+
+const cmdbFirstPageJSON = `{
+  "meta": {"totalPages": 2},
+  "objects": [{
+    "label": "first logging record",
+    "attrs": {
+      "TenantID": "tenant-one",
+      "Retention": "7",
+      "LocalConfig": "ingestion_rate_mb: 4",
+      "SystemID_RW": "system-rw",
+      "SystemID_RO": "system-ro",
+      "Ticket": "T-1"
+    }
+  }]
+}`
+
+func TestCMDBResponseDecodesTotalPagesAndAttrs(t *testing.T) {
+	var response CMDBResponse
+	if err := json.Unmarshal([]byte(cmdbFirstPageJSON), &response); err != nil {
+		t.Fatal(err)
+	}
+	want := CMDBResponse{
+		Meta: CMDBMeta{TotalPages: 2},
+		Objects: []CMDBObject{{
+			Label: "first logging record",
+			Attrs: CMDBAttrs{
+				TenantID:    "tenant-one",
+				Retention:   "7",
+				LocalConfig: "ingestion_rate_mb: 4",
+				SystemID_RW: "system-rw",
+				SystemID_RO: "system-ro",
+				Ticket:      "T-1",
+			},
+		}},
+	}
+	if !reflect.DeepEqual(response, want) {
+		t.Fatalf("decoded CMDB response = %+v, want %+v", response, want)
+	}
+
+	// Case-insensitive field matching can hide a malformed tag during decoding.
+	for _, field := range []struct {
+		typ  reflect.Type
+		name string
+		key  string
+	}{
+		{reflect.TypeFor[CMDBMeta](), "TotalPages", "totalPages"},
+		{reflect.TypeFor[CMDBObject](), "Attrs", "attrs"},
+	} {
+		f, ok := field.typ.FieldByName(field.name)
+		if !ok || f.Tag.Get("json") != field.key {
+			t.Errorf("%s.%s JSON tag = %q, want %q", field.typ.Name(), field.name, f.Tag.Get("json"), field.key)
+		}
+	}
+}
+
+func TestFetchAllTenantsPageCollectsTwoPages(t *testing.T) {
+	const secondPage = `{"meta":{"totalPages":2},"objects":[{"attrs":{"TenantID":"tenant-two"}},{"attrs":{"TenantID":"tenant-three"}}]}`
+	cmdb := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch page := r.URL.Query().Get("page"); page {
+		case "1":
+			io.WriteString(w, cmdbFirstPageJSON)
+		case "2":
+			io.WriteString(w, secondPage)
+		default:
+			t.Errorf("unexpected CMDB page %q", page)
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer cmdb.Close()
+
+	cfg := Config{CMDBAPIURL: cmdb.URL, CMDBPageSize: 100}
+	objects, err := fetchAllTenantsPage(t.Context(), cmdb.Client(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tenants []string
+	for _, object := range objects {
+		tenants = append(tenants, object.Attrs.TenantID)
+	}
+	want := []string{"tenant-one", "tenant-two", "tenant-three"}
+	if !slices.Equal(tenants, want) {
+		t.Fatalf("CMDB tenants = %v, want %v", tenants, want)
+	}
+}
