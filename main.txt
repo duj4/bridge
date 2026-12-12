@@ -119,10 +119,10 @@ func run() error {
 		return fmt.Errorf("failed to create HTTP client: %v", err)
 	}
 
-	return syncOnce(context.Background(), cfg, client, loadInClusterConfigMaps)
+	return syncOnce(context.Background(), cfg, client, newInClusterConfigMapClient)
 }
 
-func syncOnce(ctx context.Context, cfg Config, client *http.Client, loadConfigMaps func() (coreclient.ConfigMapInterface, error)) error {
+func syncOnce(ctx context.Context, cfg Config, client *http.Client, newConfigMapClient func() (coreclient.ConfigMapInterface, error)) error {
 	cmdbCtx, cancelFetch := context.WithTimeout(ctx, 2*time.Minute)
 	objects, err := fetchAllTenantsPage(cmdbCtx, client, cfg)
 	cancelFetch()
@@ -134,7 +134,7 @@ func syncOnce(ctx context.Context, cfg Config, client *http.Client, loadConfigMa
 	isCMDBEmpty := len(objects) == 0
 	logF("INFO", "CMDB fetched: totalObjects=%d isEmpty=%v", len(objects), isCMDBEmpty)
 
-	configMaps, err := loadConfigMaps()
+	cmClient, err := newConfigMapClient()
 	if err != nil {
 		return err
 	}
@@ -143,12 +143,12 @@ func syncOnce(ctx context.Context, cfg Config, client *http.Client, loadConfigMa
 	defer cancelKube()
 
 	// LKG state: derived from existing ConfigMaps
-	runtimeState, err := getConfigMapState(kubeCtx, configMaps, runtimeConfigMapName, runtimeDataKey)
+	runtimeState, err := getConfigMapState(kubeCtx, cmClient, runtimeConfigMapName, runtimeDataKey)
 	if err != nil {
 		return fmt.Errorf("get runtime CM failed: %w", err)
 	}
 
-	mappingState, err := getConfigMapState(kubeCtx, configMaps, mappingConfigMapName, mappingDataKey)
+	mappingState, err := getConfigMapState(kubeCtx, cmClient, mappingConfigMapName, mappingDataKey)
 	if err != nil {
 		return fmt.Errorf("get tenant mapping CM failed: %w", err)
 	}
@@ -166,7 +166,7 @@ func syncOnce(ctx context.Context, cfg Config, client *http.Client, loadConfigMa
 		return err
 	}
 
-	isRuntimeEmpty := runtimeBytes == nil || len(runtimeBytes) == 0
+	isRuntimeEmpty := len(runtimeBytes) == 0
 	if isRuntimeEmpty {
 		explainEmpty("loki-runtime-config", isCMDBEmpty)
 	} else {
@@ -180,7 +180,7 @@ func syncOnce(ctx context.Context, cfg Config, client *http.Client, loadConfigMa
 		return err
 	}
 
-	isMappingEmpty := tenantMappingBytes == nil || len(tenantMappingBytes) == 0
+	isMappingEmpty := len(tenantMappingBytes) == 0
 	if isMappingEmpty {
 		explainEmpty("loki-tenant-mapping", isCMDBEmpty)
 	} else {
@@ -190,22 +190,20 @@ func syncOnce(ctx context.Context, cfg Config, client *http.Client, loadConfigMa
 	// build configmaps only when raw content needs to be updated
 	runtimeApplied := false
 	if runtimeBytes != nil {
-		applied, err := applyWithDiff(kubeCtx, configMaps, runtimeConfigMapName, runtimeDataKey, runtimeState, runtimeBytes)
+		runtimeApplied, err = applyWithDiff(kubeCtx, cmClient, runtimeConfigMapName, runtimeDataKey, runtimeState, runtimeBytes)
 		if err != nil {
 			return err
 		}
-		runtimeApplied = applied
 	} else {
 		logF("INFO", "skip loki-runtime-config configmap update.")
 	}
 
 	tenantApplied := false
 	if tenantMappingBytes != nil {
-		applied, err := applyWithDiff(kubeCtx, configMaps, mappingConfigMapName, mappingDataKey, mappingState, tenantMappingBytes)
+		tenantApplied, err = applyWithDiff(kubeCtx, cmClient, mappingConfigMapName, mappingDataKey, mappingState, tenantMappingBytes)
 		if err != nil {
 			return err
 		}
-		tenantApplied = applied
 	} else {
 		logF("INFO", "skip loki-tenant-mapping configmap update.")
 	}
@@ -598,4 +596,3 @@ func explainEmpty(component string, isCMDBEmpty bool) {
 		logF("ERROR", "%s empty: CMDB has data but no valid config generated (invalid data)", component)
 	}
 }
-
