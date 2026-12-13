@@ -1,0 +1,118 @@
+function main(config) {
+    // 1. Preserve existing DNS and hosts configuration
+    config.dns = config.dns || {};
+    config.hosts = config.hosts || {};
+
+    // 2. Homelab DNS mappings
+    const homelabHosts = {
+        "rocky9": "192.168.5.134",
+        "grafana.homelab.com": "192.168.5.134",
+        "prometheus.homelab.com": "192.168.5.134",
+        "prometheus-agent.homelab.com": "192.168.5.134",
+        "minio.homelab.com": "192.168.5.134",
+        "k8s-cp-01": "192.168.5.11",
+        "k8s-worker-01": "192.168.5.21",
+        "k8s-worker-02": "192.168.5.22",
+        "k8s-worker-03": "192.168.5.23"
+    };
+
+    Object.assign(config.hosts, homelabHosts);
+
+    config.dns["use-hosts"] = true;
+
+    // 3. Homelab and NTP Fake-IP exclusions
+    const fakeIpExclusions = [
+        "2.rocky.pool.ntp.org",
+        "+.homelab.com",
+        "rocky9",
+        "k8s-cp-01",
+        "k8s-worker-01",
+        "k8s-worker-02",
+        "k8s-worker-03"
+    ];
+
+    const existingFilter = Array.isArray(
+        config.dns["fake-ip-filter"]
+    ) ? config.dns["fake-ip-filter"] : [];
+
+    const filterMode =
+        config.dns["fake-ip-filter-mode"] || "blacklist";
+
+    if (filterMode === "blacklist") {
+
+        config.dns["fake-ip-filter"] = [
+            ...new Set([
+                ...existingFilter,
+                ...fakeIpExclusions
+            ])
+        ];
+
+    } else if (filterMode === "rule") {
+
+        const realIpRules = [
+            "DOMAIN,2.rocky.pool.ntp.org,real-ip",
+            "DOMAIN-SUFFIX,homelab.com,real-ip",
+            "DOMAIN,rocky9,real-ip",
+            "DOMAIN,k8s-cp-01,real-ip",
+            "DOMAIN,k8s-worker-01,real-ip",
+            "DOMAIN,k8s-worker-02,real-ip",
+            "DOMAIN,k8s-worker-03,real-ip"
+        ];
+
+        config.dns["fake-ip-filter"] = [
+            ...new Set([
+                ...realIpRules,
+                ...existingFilter
+            ])
+        ];
+
+    }
+
+    // For whitelist or unknown modes:
+    // Preserve the subscription's existing filter.
+    // Manual verification is required.
+
+    // 4. Homelab DIRECT rules
+    const homelabRules = [
+        "DOMAIN-SUFFIX,homelab.com,DIRECT",
+        "DOMAIN,rocky9,DIRECT",
+        "DOMAIN,k8s-cp-01,DIRECT",
+        "DOMAIN,k8s-worker-01,DIRECT",
+        "DOMAIN,k8s-worker-02,DIRECT",
+        "DOMAIN,k8s-worker-03,DIRECT",
+        "IP-CIDR,192.168.5.0/24,DIRECT,no-resolve"
+    ];
+
+    // 5. NTP: all UDP/123 traffic
+    const ntpRule =
+        "AND,((NETWORK,UDP),(DST-PORT,123)),DIRECT";
+
+    // 6. Grafana and GitHub DIRECT rules
+    const downloadRules = [
+        "DOMAIN,dl.grafana.com,DIRECT",
+        "DOMAIN,release-assets.githubusercontent.com,DIRECT",
+        "DOMAIN,objects.githubusercontent.com,DIRECT",
+        //"DOMAIN-SUFFIX,github.com,DIRECT"
+    ];
+
+    // 7. Put priority rules before subscription rules
+    const priorityRules = [
+        ...homelabRules,
+        ntpRule,
+        ...downloadRules
+    ];
+
+    const existingRules = Array.isArray(config.rules)
+        ? config.rules
+        : [];
+
+    config.rules = [
+        ...priorityRules,
+        ...existingRules.filter(
+            rule => !priorityRules.includes(rule)
+        )
+    ];
+
+    // 8. Return modified configuration
+    return config;
+}
