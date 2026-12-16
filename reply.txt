@@ -1,0 +1,49 @@
+Hi Mike,
+
+Thanks for the feedback. I agree that establishing a centralized endpoint inventory would be a valuable foundation for future cryptographic assessments and migration initiatives, particularly around PQC.
+
+What the data looks like
+
+Blackbox Exporter v0.30.0 introduces a new metric, probe_tls_key_exchange_info, which exposes the actual key exchange group negotiated during the TLS handshake.
+
+Based on the upstream implementation, an illustrative set of metrics for a PQC-enabled connection would look like the following.
+probe_tls_version_info{version="TLS 1.3"} 1
+
+probe_tls_cipher_info{cipher="TLS_AES_256_GCM_SHA384"} 1
+
+probe_tls_key_exchange_info{key_exchange="X25519MLKEM768"} 1
+
+For comparison, the same endpoint could negotiate different cryptographic parameters depending on the client's capabilities and the server's configuration.
+Attribute	Traditional	Hybrid PQC
+TLS Version	TLS 1.3	TLS 1.3
+Cipher Suite	TLS_AES_256_GCM_SHA384	TLS_AES_256_GCM_SHA384
+Key Exchange	X25519	X25519MLKEM768
+This ties directly into my previous PQC assessment, where I successfully validated hybrid key exchange against our LaaS Gateway using a Go-based TLS testing utility with our existing mTLS and enterprise PKI infrastructure.
+
+The new metric provides an opportunity to extend that point-in-time validation into continuous monitoring across a broader endpoint inventory.
+
+I have reviewed the v0.30.0 implementation and release notes. My existing Blackbox PoC was conducted on v0.27.0, so I will validate the new key exchange metric separately in QA and cross-check the results against my previous Go-based testing.
+
+Potential CMDB-driven approach
+
+I also see an opportunity to leverage our existing observability infrastructure to support a more systematic assessment.
+- CMDB – Establish an authoritative inventory of endpoints, application ownership, environment and business criticality.
+- Blackbox Exporter – Periodically probe endpoints to collect negotiated TLS versions, cipher suites, key exchange groups and certificate metadata.
+- Prometheus / Mimir – Retain historical observations and track changes in cryptographic configurations.
+- Grafana – Provide centralized visibility into cryptographic adoption, legacy protocols and potential migration gaps.
+An important distinction is that a standard TLS probe captures the parameters negotiated for a particular connection. A more comprehensive assessment of all supported algorithms and protocols would require additional validation.
+
+I will also look into what our existing host agents and scanning solutions, including Tenable and XDR, can provide in this area and assess how their findings could complement active endpoint probing.
+
+This could help us build a more comprehensive view of both cryptographic capabilities and observed TLS behavior, while leveraging existing tooling and minimizing duplication.
+
+Next steps
+
+I will start with the v0.30.0 validation against our observability endpoints and explore a sample Grafana dashboard to demonstrate how this data could be presented and correlated with CMDB attributes.
+
+I'll share the findings once the initial validation is complete.
+
+Blackbox Exporter v0.30.0 Release Notes
+
+Thanks,
+Jason
