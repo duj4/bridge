@@ -1,0 +1,29 @@
+Hi Shiv,
+
+Following your recommendation, I have tested the `checkNodeIntegrity` endpoint directly against both nodes in our current production environment running JSM 11.3.15.
+
+Interestingly, both nodes returned identical results:
+
+{
+  "objectJiraIssueIndexOk": false,
+  "objectSchemaIndexOk": true,
+  "objectTypeAttributeIndexOk": true,
+  "objectTypeIndexOk": true,
+  "objectIndexOk": true,
+  "reindexNeeded": true
+}
+
+Could you please help clarify the following?
+
+1. What exactly does `objectJiraIssueIndexOk` validate, and what could cause it to return false on both nodes?
+2. Would this particular index inconsistency affect regular AQL searches and CMDB object synchronization?
+3. Is `reindexNeeded` set to true whenever any individual index integrity check fails?
+4. For our CMDB pre-sync safeguard, should we require `reindexNeeded=false`, or would checking `objectIndexOk` and the other relevant Assets index fields be sufficient?
+5. If this represents an actual index inconsistency, what is the recommended recovery procedure? Would an Assets reindex be sufficient, or would a Jira issue reindex also be required?
+
+Based on the previously recommended readiness criteria, both of our production nodes would currently fail the pre-sync health check.
+
+We would therefore like to clarify this behavior before implementing the safeguard or performing any additional reindexing in production.
+
+Best regards,
+Jason
