@@ -2,17 +2,19 @@ Hi Rich,
 
 Blackbox Exporter requires specific targets to be defined (hostname/IP and port). It does not automatically discover all listening ports or network interfaces on a host.
 
-However, the target inventory can be dynamically populated through Prometheus service discovery, so individual endpoints do not need to be manually maintained.
+However, the target inventory can be dynamically populated through Prometheus service discovery, eliminating the need to maintain individual targets manually.
 
-Building on Mike's suggestion, I see an opportunity to combine three complementary capabilities:
-- Discovery – Leverage existing host agents or scanning tools, such as Tenable and XDR, to identify listening ports and associated interfaces, subject to their available capabilities.
-- Inventory – Correlate discovered endpoints with CMDB data to establish application ownership, environment and business context.
-- Continuous monitoring – Dynamically populate Blackbox Exporter targets through Prometheus and periodically collect negotiated TLS versions, cipher suites, key exchange groups and certificate information.
-An additional benefit of combining these approaches is the ability to distinguish between services listening locally on a host and those actually reachable from a given network location.
+Building on Mike's suggestion, I think an ideal approach would be to first establish visibility into the processes running on each host, their listening ports and associated network interfaces, and then selectively probe the relevant services.
 
-This could also provide a foundation for identifying undocumented endpoints and tracking PQC readiness across the environment.
+We could potentially combine the following capabilities:
+- Host-level discovery – Leverage existing host agents or scanning tools, such as Tenable and XDR, to identify listening services and their associated processes, subject to their available capabilities.
+- CMDB integration – Enrich discovered endpoints with application ownership, environment and business context.
+- Targeted probing – Dynamically generate monitoring targets and periodically collect TLS versions, cipher suites, negotiated key exchange groups and certificate information.
+Combining host-level discovery with network-based probing would also help distinguish between services listening locally and those actually reachable from a given network location.
 
-As part of my upcoming v0.30.0 validation, I'll also explore the dynamic target discovery aspect and how it could integrate with our existing monitoring infrastructure.
+From a PQC perspective, this could provide a foundation for identifying where cryptographic protocols are in use, tracking migration readiness and measuring progress over time.
+
+As part of my upcoming Blackbox Exporter v0.30.0 validation, I'll also explore how we could integrate dynamic target discovery with our existing monitoring infrastructure.
 
 Thanks,
 Jason
