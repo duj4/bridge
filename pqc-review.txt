@@ -1,0 +1,126 @@
+# P9 offline review. Run against ONE inventory JSON file.
+# jq -f pqc-review.jq pqc-inventory.json > review.json
+# Output contains counts and protocol metadata. No endpoint names, certificate
+# identifiers, owner names, raw diagnostic messages or CMDB URLs are emitted.
+
+def histogram:
+  group_by(.) | map({key:.[0], value:length}) | sort_by(-.value, .key) | from_entries;
+
+def outcome:
+  if . == null then "MISSING"
+  elif .status == "success" then .negotiated.key_exchange_group // "SUCCESS_NO_GROUP"
+  elif .status == "failed" then .error.code // "FAILED_NO_CODE"
+  else "INVALID_STATUS" end;
+
+# A success must agree with both the requested group and the TLS version.
+def explicit($g):
+  if . == null then "MISSING"
+  elif .status == "success" then
+    if .negotiated.key_exchange_group == $g and .negotiated.tls_version == "TLS 1.3"
+    then "OK" else "NEGOTIATION_MISMATCH" end
+  elif .status == "failed" then .error.code // "FAILED_NO_CODE"
+  else "INVALID_STATUS" end;
+
+def group_failures:
+  map(select(.status == "failed"))
+  | group_by([.error.stage, .error.code, .verification])
+  | map({stage:.[0].error.stage, code:.[0].error.code,
+         verification:.[0].verification, count:length})
+  | sort_by(-.count, .code);
+
+# Nearest-rank percentiles of complete TCP + TLS attempt durations.
+def percentile($q):
+  if length > 0 then .[((length * $q | ceil) - 1)] else null end;
+def timings:
+  map(.duration_ms | numbers) | sort
+  | {n:length, p50:percentile(0.50), p95:percentile(0.95), max:.[-1], sum:(add // 0)};
+
+def valid_attempt: . != "MISSING" and . != "NEGOTIATION_MISMATCH" and . != "INVALID_STATUS";
+def row:
+  . as $ep
+  | (reduce (.handshakes // [])[] as $h ({}; .[$h.test] = $h)) as $tests
+  | {d:($tests.DEFAULT | outcome),
+     x:($tests.X25519MLKEM768 | explicit("X25519MLKEM768")),
+     a:($tests.SecP256r1MLKEM768 | explicit("SecP256r1MLKEM768")),
+     b:($tests.SecP384r1MLKEM1024 | explicit("SecP384r1MLKEM1024")),
+     m:($tests.MLKEM1024 | explicit("MLKEM1024")),
+     v12:($ep.tls_summary.tls12_status // "MISSING"),
+     v13:($ep.tls_summary.tls13_status // "MISSING"),
+     pqc:($ep.tls_summary.pqc_status // "MISSING")}
+  | . + {complete: ([.x,.a,.b,.m] | all(valid_attempt))};
+
+def only_x: .complete and .x == "OK" and .a != "OK" and .b != "OK" and .m != "OK";
+def any_hybrid: .x == "OK" or .a == "OK" or .b == "OK";
+def patterns:
+  map([.d,.x,.a,.b,.m] | join(" / ")) | histogram;
+def leafs:
+  [.[] as $ep | $ep.handshakes[]? | select(.leaf_ref != null)
+   | $ep.certificates[.leaf_ref] | select(.fingerprint_sha256 != null and .is_ca != true)]
+  | unique_by(.fingerprint_sha256);
+
+if (.endpoints | type) != "array" then error("Expected one pqc-inventory snapshot with an endpoints array") else . end
+| .endpoints as $eps
+| if ($eps | any(.endpoint == null)) or (($eps|unique_by(.endpoint)|length) != ($eps|length))
+  then error("Missing or duplicate endpoint identifiers") else . end
+| if ($eps | any([.handshakes[]?.test] | length != (unique | length)))
+  then error("Duplicate test names on the same endpoint") else . end
+| ($eps | map(row)) as $rows
+| [$eps[].handshakes[]?] as $all
+| ($all | map(select(.test == "MLKEM1024"))) as $pure
+| ($rows | map(select(only_x))) as $xonly
+| ($eps | leafs) as $certs
+| ($rows | map(select((.a == "OK") != (.b == "OK"))) | length) as $diff
+| ($rows | map(select(.complete)) | length) as $full
+| {
+    checks: {
+      endpoints:($eps|length), attempts:($all|length),
+      four_explicit_tests_valid:$full,
+      missing_or_invalid_explicit_tests:(($rows|length)-$full),
+      default_vs_explicit_x_difference:([$rows[] | select((.d == "X25519MLKEM768") != (.x == "OK"))]|length),
+      default_groups_or_errors:($rows | map(.d) | histogram)
+    },
+    comparison: {
+      p256_ok:([$rows[] | select(.a == "OK")]|length),
+      p384_ok:([$rows[] | select(.b == "OK")]|length),
+      both_ok:([$rows[] | select(.a == "OK" and .b == "OK")]|length),
+      p256_not_p384:([$rows[] | select(.a == "OK" and .b != "OK")]|length),
+      p384_not_p256:([$rows[] | select(.b == "OK" and .a != "OK")]|length),
+      same_success_set:(if ($rows|length)>0 and ($rows|all([.a,.b] | all(valid_attempt))) then ($diff == 0) else null end),
+      p256_or_p384_without_x:([$rows[] | select(.x != "OK" and (.a == "OK" or .b == "OK"))]|length),
+      x_ok:([$rows[] | select(.x == "OK")]|length),
+      x_only_observed:($xonly | length),
+      x_only_default_results:($xonly | map(.d) | histogram),
+      default_SecP384r1_profiles:($rows | map(select(.d == "SecP384r1")) | patterns),
+      x_only_other_results_P256_P384_Pure:($xonly | map([.a,.b,.m] | join(" / ")) | histogram)
+    },
+    pure: {
+      attempts:($pure|length), succeeded:([$rows[]|select(.m == "OK")]|length),
+      failures:($pure|group_failures),
+      by_default:($rows|group_by(.d)|map({default_result:.[0].d, pure_results:(map(.m)|histogram)})),
+      failures_after_hybrid_success:([$eps[]
+        | select(row | any_hybrid)
+        | .handshakes[]? | select(.test == "MLKEM1024")] | group_failures),
+      when_any_explicit_hybrid_succeeded:([$rows[]|select(any_hybrid)|.m]|histogram)
+    },
+    diagnostics: {
+      tls13_tls12:($rows|map(.v13+" / "+.v12)|histogram),
+      profiles_order:["DEFAULT group or error","X25519MLKEM768","SecP256r1MLKEM768","SecP384r1MLKEM1024","MLKEM1024"],
+      unknown_profiles:($rows|map(select(.pqc == "unknown"))|patterns),
+      not_observed_profiles:($rows|map(select(.pqc == "not_observed"))|patterns),
+      no_success_any_test:([$eps[] | select([.handshakes[]?]|length>0 and all(.status=="failed"))]|length),
+      tests:($all|group_by(.test)|map({
+        test:.[0].test, attempts:length, success:(map(select(.status=="success"))|length),
+        error_codes:([.[]|select(.status=="failed")|.error.code // "FAILED_NO_CODE"]|histogram),
+        duration_ms:timings,
+        timeout_work_ms:([.[]|select(.error.code=="HANDSHAKE_TIMEOUT" or .error.code=="CONNECTION_TIMEOUT")|.duration_ms|numbers]|add // 0)
+      }))
+    },
+    cmdb: {
+      unique_leaf_certificates:($certs|length),
+      by_status:($certs|map(.cmdb.match_status // "no_lookup")|histogram),
+      found_without_owner:([$certs[]|select(.cmdb.match_status=="found" and ((.cmdb.owned_by.key // "")==""))]|length),
+      serials_shared_by_multiple_fingerprints:($certs|map(select((.serial_hex // "")!=""))|group_by(.serial_hex)|map(select(length>1))|length),
+      serial_prefix_by_status:($certs|map((.cmdb.match_status // "no_lookup")+" / "+
+        (if (.serial_hex // "") == "" then "missing" elif (.serial_hex|startswith("00")) then "leading_00" else "other" end))|histogram)
+    }
+  }
