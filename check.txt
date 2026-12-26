@@ -1,14 +1,17 @@
 jq '
 [
-    .endpoints[].certificates[]
-    | select(.cmdb != null)
+    .endpoints[].handshakes[]
+    | select(.test == "DEFAULT")
+    | select(.status == "success")
+    | .negotiated.key_exchange_group
 ]
-| unique_by(.fingerprint_sha256)
-| group_by(.cmdb.match_status)
+| group_by(.)
 | map({
-    status: .[0].cmdb.match_status,
+    group: .[0],
     count: length
 })
+| sort_by(-.count)
 ' *.json
+
 
 
