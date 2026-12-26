@@ -1,17 +1,28 @@
 jq '
 [
     .endpoints[].handshakes[]
-    | select(.test == "DEFAULT")
-    | select(.status == "success")
-    | .negotiated.key_exchange_group
 ]
-| group_by(.)
+| group_by(.test)
 | map({
-    group: .[0],
-    count: length
+    test: .[0].test,
+    total: length,
+    success: (map(select(.status == "success")) | length),
+    failed: (map(select(.status == "failed")) | length)
 })
-| sort_by(-.count)
 ' *.json
 
+jq '
+[
+    .endpoints[]
+    | select(.tls_summary.pqc_status == "default")
+    | .handshakes[]
+    | select(.test == "X25519MLKEM768")
+]
+| group_by(.status)
+| map({
+    status: .[0].status,
+    count: length
+})
+' *.json
 
 
