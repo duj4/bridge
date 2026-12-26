@@ -1,0 +1,14 @@
+jq '
+[
+    .endpoints[].certificates[]
+    | select(.cmdb != null)
+]
+| unique_by(.fingerprint_sha256)
+| group_by(.cmdb.match_status)
+| map({
+    status: .[0].cmdb.match_status,
+    count: length
+})
+' *.json
+
+
