@@ -1,0 +1,3 @@
+mkdir -p logs
+
+./pqc-inventory -config qa/config.json 2>&1 | tee "logs/pqc-inventory-$(date +%Y%m%d-%H%M%S).log"
