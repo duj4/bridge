@@ -1,34 +1,40 @@
-zgrep -h -A 100 \
-    '2026-12-28 16:40:.*Unhandled exception.*RuleScheduleServiceLauncher' \
-    atlassian-jira.log*
-
-zgrep -h '2026-12-28 16:4' atlassian-jira.log* |
-    grep -Ei 'CaesiumSchedulerService|Recovery job|resuming normal operation|DBCP datasource'
+SELECT
+    "ID",
+    "NAME",
+    "OBJECT_SCHEMA_ID",
+    "PARENT_OBJECT_TYPE_ID"
+FROM "AO_8542F1_IFJ_OBJ_TYPE"
+WHERE "ID" IN (538, 542);
 
 SELECT
-    c.id,
-    c.job_id,
-    c.interval_millis,
-    to_timestamp(c.first_run / 1000.0)
-        AT TIME ZONE 'Asia/Shanghai' AS first_run,
-    to_timestamp(c.next_run / 1000.0)
-        AT TIME ZONE 'Asia/Shanghai' AS next_run,
-    now() AT TIME ZONE 'Asia/Shanghai' AS current_time_bj,
-    r.start_time AT TIME ZONE 'Asia/Shanghai' AS last_run,
-    r.run_duration,
-    r.run_outcome,
-    r.info_message,
-    c.version
-FROM clusteredjob c
-LEFT JOIN rundetails r
-    ON c.job_id = r.job_id
-WHERE c.job_id IN (
-    'com.codebarrel.jira.plugin.automation.schedule.RuleScheduleServiceLauncher.job',
-    'com.codebarrel.jira.plugin.automation.schedule.RulePollerServiceLauncher.job',
-    'com.codebarrel.jira.plugin.automation.schedule.RuleInsightsUpdateScheduler.MINUTE.job'
-)
-ORDER BY c.job_id, r.start_time DESC;
+    s."ID" AS import_id,
+    s."NAME" AS import_name,
+    s."SYNCHRONIZATION_ENABLED" AS enabled,
+    s."SYNCHRONIZATION" AS cron,
+    t."ID" AS object_type_id,
+    t."NAME" AS object_type_name,
+    m."STATUS" AS mapping_status
+FROM "AO_8542F1_IFJ_IMPORT_SRC" s
+LEFT JOIN "AO_8542F1_IFJ_IMPORT_SRC_OT" m
+    ON s."ID" = m."IMPORT_SOURCE_ID"
+LEFT JOIN "AO_8542F1_IFJ_OBJ_TYPE" t
+    ON m."OBJECT_TYPE_ID" = t."ID"
+WHERE s."ID" IN (74, 763, 764, 765)
+ORDER BY s."ID", t."ID";
+
+WHERE t."ID" IN (538, 542)
+ORDER BY t."ID", s."ID";
+
+SELECT
+    job_id,
+    sched_type,
+    cron_expression,
+    interval_millis,
+    time_zone,
+    to_timestamp(next_run / 1000.0)
+        AT TIME ZONE 'Asia/Shanghai' AS next_run_bj
+FROM clusteredjob
+WHERE job_id LIKE 'INSIGHT-IMPORT-SOURCE-%'
+ORDER BY job_id;
 
 
-/rest/cb-automation/latest/insight/audit/by-event-source?startTime=2026-12-27T07:00:00Z&endTime=2026-12-27T07:05:00Z&limit=100
-/rest/cb-automation/latest/insight/audit/by-event-source?startTime=2026-12-27T07:05:00Z&endTime=2026-12-27T08:00:00Z&limit=100
