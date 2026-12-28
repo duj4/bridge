@@ -32,3 +32,7 @@ zgrep -h '^2026-12-27 ' atlassian-jira-stats.log* |
     } |
     column -t -s $'\t'
 
+/rest/cb-automation/latest/insight/audit/by-event-source?startTime=2026-12-26T16:00:00Z&endTime=2026-12-26T22:00:00Z&limit=100
+/rest/cb-automation/latest/insight/audit/by-event-source?startTime=2026-12-26T22:00:00Z&endTime=2026-12-27T07:00:00Z&limit=100
+/rest/cb-automation/latest/insight/audit/by-event-source?startTime=2026-12-27T08:00:00Z&endTime=2026-12-27T13:00:00Z&limit=100
+/rest/cb-automation/latest/insight/audit/by-event-source?startTime=2026-12-27T13:00:00Z&endTime=2026-12-27T16:00:00Z&limit=100
