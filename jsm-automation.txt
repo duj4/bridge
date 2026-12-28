@@ -1,0 +1,34 @@
+zgrep -h '^2026-12-27 ' atlassian-jira-stats.log* |
+    grep -E '\[AUTOMATION-(EVENT|RULE)\] snapshot stats' |
+    sed 's/^.*data=//' |
+    jq -r '
+        [
+            ((._timestamp / 1000 + 28800) | strftime("%Y-%m-%d %H:00")),
+            .nodeId,
+            (.eventsAddedStats.sum // 0),
+            (.eventsClaimedStats.sum // 0),
+            (.eventsProcessedStats.sum // 0),
+            (.rulesExecutedStats.sum // 0)
+        ] | @tsv
+    ' |
+    awk -F '\t' '
+    {
+        key = $1 "\t" $2
+        added[key] += $3
+        claimed[key] += $4
+        processed[key] += $5
+        executed[key] += $6
+        samples[key]++
+    }
+    END {
+        for (k in samples)
+            print k "\t" added[k] "\t" claimed[k] "\t" \
+                  processed[k] "\t" executed[k] "\t" samples[k]
+    }' |
+    sort |
+    {
+        printf 'Time\tNode\tAdded\tClaimed\tProcessed\tExecuted\tSamples\n'
+        cat
+    } |
+    column -t -s $'\t'
+
