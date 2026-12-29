@@ -1,36 +1,102 @@
-SELECT
-    statement_timestamp() AT TIME ZONE 'Asia/Shanghai'
-        AS sample_time,
-    a.pid,
-    a.usename,
-    a.client_addr,
-    a.application_name,
-    a.state,
-    a.xact_start AT TIME ZONE 'Asia/Shanghai'
-        AS xact_start,
-    ROUND(
-        EXTRACT(EPOCH FROM
-            (statement_timestamp() - a.xact_start)
-        ), 2
-    ) AS xact_seconds,
-    a.wait_event_type,
-    a.wait_event,
-    l.locktype,
-    l.mode,
-    l.relation::regclass AS waiting_relation,
-    ROUND(
-        EXTRACT(EPOCH FROM
-            (statement_timestamp() - l.waitstart)
-        ), 2
-    ) AS lock_wait_seconds,
-    pg_blocking_pids(a.pid) AS blocked_by
-FROM pg_stat_activity a
-LEFT JOIN pg_locks l
-    ON a.pid = l.pid
-    AND NOT l.granted
-WHERE a.datname = 'jsm11_db01'
-  AND a.state <> 'idle'
-  AND a.pid <> pg_backend_pid()
-ORDER BY
-    lock_wait_seconds DESC NULLS LAST,
-    xact_seconds DESC NULLS LAST;
+#!/usr/bin/env bash
+# JSM / PostgreSQL lock sampling. Run on ONE Jira host as the service account.
+# bash jsm-pg-sample.sh 3     # quick test, three samples about five seconds apart
+# bash jsm-pg-sample.sh       # 240 samples, about 20 minutes
+# Optional user crontab on a host using Asia/Shanghai:
+# 55 2 * * * /bin/bash "$HOME/jsm-pg-sample.sh"
+# No SQL text, passwords or certificate contents are recorded.
+set -euo pipefail
+umask 077
+export TZ=Asia/Shanghai
+count=${1:-240}
+if [[ $# -gt 1 || ! $count =~ ^[1-9][0-9]{0,3}$ ]]; then
+    echo "Usage: bash $0 [sample_count 1-9999]" >&2
+    exit 2
+fi
+command -v psql >/dev/null || { echo "psql missing from PATH" >&2; exit 1; }
+out=${JSM_SAMPLE_DIR:-"$HOME/jsm-pg-samples"}
+mkdir -p "$out"
+base="$out/$(date +%Y%m%d-%H%M%S)-$$"
+data="$base.jsonl"
+log="$base.log"
+export PGHOST="vshgms697.linux.ms.com.cn,vshgms696.linux.ms.com.cn"
+export PGPORT=5051 PGDATABASE=jsm11_db01 PGUSER=itsm_jsm_prod
+export PGAPPNAME=jsm_lock_sampler PGCONNECT_TIMEOUT=5 PGTARGETSESSIONATTRS=primary
+export PGSSLMODE="${PGSSLMODE:-require}"
+export PGSSLCERT="${PGSSLCERT:-/d/d1/jsm/cert/itsm_jsm_prod.pem}"
+export PGSSLKEY="${PGSSLKEY:-/d/d1/jsm/cert/itsm_jsm_prod.pk8}"
+export PGSSLROOTCERT="${PGSSLROOTCERT:-/etc/pki/ca-trust/source/anchors/katello-server-ca.pem}"
+export PGOPTIONS="-c default_transaction_read_only=on -c statement_timeout=4000 -c timezone=Asia/Shanghai"
+for f in "$PGSSLCERT" "$PGSSLKEY" "$PGSSLROOTCERT"; do
+    [[ -r $f ]] || { echo "Cannot read $f. Check the configured certificate paths." >&2; exit 1; }
+done
+
+# One JSON object per sample. Only collect activity for the current JSM login.
+# An unmatched relation is normal for transaction ID waits. The targeted table
+# list shows granted relation locks, not proof of what blocks a particular PID.
+sql=$(cat <<'SQL'
+WITH sessions AS MATERIALIZED (
+    SELECT pid, client_addr, application_name, state, xact_start,
+           wait_event_type, wait_event
+    FROM pg_stat_activity
+    WHERE datname = current_database() AND usename = current_user
+      AND pid <> pg_backend_pid() AND backend_type = 'client backend'
+), busy AS MATERIALIZED (
+    SELECT * FROM sessions WHERE state IS DISTINCT FROM 'idle'
+), locks AS MATERIALIZED (
+    SELECT l.pid, l.locktype, l.mode, l.granted, l.waitstart, c.relname
+    FROM pg_locks l
+    JOIN busy b ON b.pid = l.pid
+    LEFT JOIN pg_class c ON c.oid = l.relation
+    WHERE NOT l.granted OR
+          (l.locktype = 'relation' AND
+           (c.relname = 'clusterlockstatus' OR starts_with(c.relname, 'AO_8542F1_')))
+), details AS (
+    SELECT b.pid, b.client_addr, b.application_name, b.state, b.xact_start,
+           round(extract(epoch FROM statement_timestamp() - b.xact_start), 3) AS xact_s,
+           b.wait_event_type, b.wait_event, w.locktype, w.mode, w.relname AS waiting_relation,
+           w.waitstart,
+           round(extract(epoch FROM statement_timestamp() - w.waitstart), 3) AS lock_wait_s,
+           CASE WHEN w.pid IS NOT NULL OR b.wait_event_type = 'Lock'
+                THEN pg_blocking_pids(b.pid) ELSE ARRAY[]::integer[] END AS blocked_by,
+           ARRAY(SELECT DISTINCT h.relname::text || '/' || h.mode
+                 FROM locks h WHERE h.granted AND h.pid = b.pid) AS held_target_locks
+    FROM busy b LEFT JOIN locks w ON b.pid = w.pid AND NOT w.granted
+), clients AS (
+    SELECT client_addr, application_name, state, count(*) AS connections
+    FROM sessions GROUP BY client_addr, application_name, state
+)
+SELECT jsonb_build_object(
+    'time', statement_timestamp(), 'server', inet_server_addr(),
+    'standby', pg_is_in_recovery(), 'db', current_database(),
+    'clients', coalesce((SELECT jsonb_agg(cl ORDER BY cl.client_addr, cl.state) FROM clients cl), '[]'::jsonb),
+    'busy_count', (SELECT count(*) FROM busy),
+    'sessions', coalesce((SELECT jsonb_agg(d ORDER BY d.pid) FROM details d), '[]'::jsonb)
+);
+SQL
+)
+
+# Stream complete statements into one psql session, each in its own transaction.
+# Stop on failure so that an interrupted connection is visible in the log.
+feed_samples() {
+    local i
+    for ((i=0; i<count; i++)); do
+        if ((i>0)); then sleep 5; fi
+        printf '%s\n' "$sql" || return 1
+    done
+}
+printf 'Data: %s\nLog:  %s\n' "$data" "$log"
+echo "$(date -Is) expected=$count" >"$log"
+if ! feed_samples | psql -X -w -qAt -v ON_ERROR_STOP=1 -f - >"$data" 2>>"$log"; then
+    echo "$(date -Is) sampling interrupted" >>"$log"
+    echo "Sampling failed. See $log" >&2
+    exit 1
+fi
+actual=$(wc -l <"$data")
+echo "$(date -Is) samples=$actual" >>"$log"
+if ((actual != count)); then
+    echo "Expected $count samples, found $actual. See $log" >&2
+    exit 1
+fi
+echo "Collected $actual samples."
+
