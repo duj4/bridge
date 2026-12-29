@@ -1,0 +1,11 @@
+PQC Inventory – Current Limitations and Next Steps
+Current Scope and Limitations
+- Endpoint discovery currently relies on JSM QA Monitoring Services, which may not provide comprehensive coverage of all endpoints, including backend services behind load balancers and reverse proxies. Backend services can be assessed independently when their endpoint and port information is available and accessible.
+- The current implementation is built with Go 1.27.5. DEFAULT handshake results are influenced by the Go TLS implementation, its supported algorithms, and default preferences, and may differ from those of other clients.
+- Successful PQC negotiation confirms PQC support but does not establish that an endpoint exclusively accepts PQC key exchange groups.
+- The current solution focuses on cryptographic discovery and inventory. Formal compliance assessment remains subject to agreed security policies and evaluation criteria.
+Next Steps
+- Remove CMDB certificate asset lookups from PQC Inventory, as certificate asset association falls outside its core scope. Certificate information collected directly from TLS handshakes will be retained.
+- Enhance PQC verification to identify whether endpoints still accept classical key exchanges and provide greater visibility into PQC enforcement.
+- Explore additional endpoint discovery sources to improve inventory coverage beyond JSM Monitoring Services.
+- Evaluate complementary server-side configuration evidence to strengthen confidence in PQC-only enforcement assessments.
