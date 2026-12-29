@@ -1,26 +1,24 @@
-SELECT
-    s."ID" AS import_id,
-    s."NAME" AS import_name,
-    c.job_id,
-    c.cron_expression,
-    LAG(r.start_time) OVER (
-        PARTITION BY c.job_id
-        ORDER BY r.start_time
-    ) AT TIME ZONE 'Asia/Shanghai' AS previous_start_time,
-    r.start_time AT TIME ZONE 'Asia/Shanghai' AS start_time,
-    (r.start_time + r.run_duration * interval '1 millisecond')
-        AT TIME ZONE 'Asia/Shanghai' AS end_time,
-    round(r.run_duration / 1000.0, 2) AS duration_seconds,
-    round(r.run_duration / 60000.0, 2) AS duration_minutes,
-    r.run_outcome,
-    r.info_message,
-    to_timestamp(c.next_run / 1000.0)
-        AT TIME ZONE 'Asia/Shanghai' AS next_run,
-    now() AT TIME ZONE 'Asia/Shanghai' AS current_time_bj
-FROM "AO_8542F1_IFJ_IMPORT_SRC" s
-LEFT JOIN clusteredjob c
-    ON c.job_id = 'INSIGHT-IMPORT-SOURCE-' || s."ID"::text
-LEFT JOIN rundetails r
-    ON c.job_id = r.job_id
-WHERE s."ID" IN (74, 763, 764, 765)
-ORDER BY s."ID", r.start_time DESC;
+近期 JSM 生产环境于 12 月 27 日及 29 日发生了两次定时任务调度异常，导致 Automation、Assets Import 及邮件通知等功能受到影响。
+
+经 Atlassian Support 分析，发现两个 JSM 节点在凌晨 03:00 左右均存在数据库相关操作长时间未完成的情况，且多个操作在以下时间点几乎同时恢复，期间出现了 Cluster Lock 续约失败。
+- 12 月 27 日 03:05:50
+- 12 月 29 日 03:06:01
+目前已排除 JVM 整体停顿及 JDBC 连接池耗尽的情况，希望帮忙从数据库侧进一步排查。
+
+数据库信息
+- Database：jsm11_db01
+- DB Servers：vshgms696 / vshgms697
+- Port：5051
+- Application Servers：vshgms13 / vshgms14
+排查时间范围
+
+12 月 27 日及 29 日 03:00～03:10（北京时间），重点关注上述两个时间点。
+
+希望协助确认以下事项：
+1. 期间是否存在长事务、慢 SQL、锁等待或阻塞其他 Session 的情况，尤其是涉及 clusterlockstatus 表的操作。
+2. 在上述两个关键时间点，是否有事务完成、提交、回滚或 Session 断开并释放锁。
+3. 03:00:01～03:00:04 期间两个应用节点获取的数据库连接是否存在异常等待或长时间执行的 SQL。
+4. 期间是否存在 WAL、同步复制等待、磁盘 I/O 延迟或其他数据库性能异常。
+5. 凌晨 03:00 是否有数据库备份、维护任务或其他定时操作。
+6. 是否存在 Patroni、数据库连接代理或主从复制相关异常。
+另外，12 月 28 日凌晨相同时间段 JSM 执行了类似的定时任务，但未发生 Cluster Lock 丢失。如果历史数据允许，也请帮忙对比一下这三天的数据库运行情况。
