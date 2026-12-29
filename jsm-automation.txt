@@ -1,45 +1,17 @@
-tail -n 0 -F atlassian-jira.log \
-  | tee "/tmp/$(hostname -s)_$(date +%Y%m%d_%H%M%S).log"
-
-tail -F atlassian-jira.log | grep --line-buffered -Ei \
-'INSIGHT-IMPORT-SOURCE|DefaultImportService|DatabaseClusterLock|MultithreadingClusterLockManagerImpl|Already running|IllegalMonitorStateException|InsightThreadGroup'
-
-\set filename `date +/tmp/clusterlock_%Y%m%d_%H%M%S.txt`
-\o :filename
-
-SELECT
-    now() AT TIME ZONE 'Asia/Shanghai' AS check_time,
-    c.id,
-    c.lock_name,
-    t."NAME" AS object_type,
-    c.locked_by_node,
-    c.update_time,
-    to_timestamp(c.update_time / 1000.0)
-        AT TIME ZONE 'Asia/Shanghai' AS last_update,
-    round(
-        extract(epoch FROM now()) - c.update_time / 1000.0,
-        2
-    ) AS seconds_since_update
-FROM clusterlockstatus c
-LEFT JOIN "AO_8542F1_IFJ_OBJ_TYPE" t
-    ON t."ID" = substring(c.lock_name FROM '([0-9]+)$')::bigint
-WHERE c.lock_name LIKE
-    '%DefaultImportServiceObjectTypeLockManagerImpl%'
-  AND c.locked_by_node IS NOT NULL
-ORDER BY c.locked_by_node, t."ID";
-
-\watch 10
-
-\set filename `date +/tmp/ldap_import_%Y%m%d_%H%M%S.txt`
-\o :filename
-
 SELECT
     s."ID" AS import_id,
     s."NAME" AS import_name,
     c.job_id,
     c.cron_expression,
-    r.start_time AT TIME ZONE 'Asia/Shanghai' AS last_run,
+    LAG(r.start_time) OVER (
+        PARTITION BY c.job_id
+        ORDER BY r.start_time
+    ) AT TIME ZONE 'Asia/Shanghai' AS previous_start_time,
+    r.start_time AT TIME ZONE 'Asia/Shanghai' AS start_time,
+    (r.start_time + r.run_duration * interval '1 millisecond')
+        AT TIME ZONE 'Asia/Shanghai' AS end_time,
     round(r.run_duration / 1000.0, 2) AS duration_seconds,
+    round(r.run_duration / 60000.0, 2) AS duration_minutes,
     r.run_outcome,
     r.info_message,
     to_timestamp(c.next_run / 1000.0)
@@ -52,7 +24,3 @@ LEFT JOIN rundetails r
     ON c.job_id = r.job_id
 WHERE s."ID" IN (74, 763, 764, 765)
 ORDER BY s."ID", r.start_time DESC;
-
-\o
-
-
