@@ -22,4 +22,41 @@ FROM clusterlockstatus
 WHERE locked_by_node IS NOT NULL
 ORDER BY update_time;
 
+SELECT
+    "ID",
+    "NAME",
+    "OBJECT_SCHEMA_ID",
+    "PARENT_OBJECT_TYPE_ID"
+FROM "AO_8542F1_IFJ_OBJ_TYPE"
+WHERE "ID" IN (538, 542, 544, 546, 580, 1646)
+ORDER BY "ID";
 
+SELECT
+    t."ID" AS object_type_id,
+    t."NAME" AS object_type_name,
+    t."OBJECT_SCHEMA_ID" AS schema_id,
+    c.locked_by_node,
+    to_timestamp(c.update_time / 1000.0)
+        AT TIME ZONE 'Asia/Shanghai' AS last_update,
+    now() AT TIME ZONE 'Asia/Shanghai' AS current_time_bj
+FROM clusterlockstatus c
+LEFT JOIN "AO_8542F1_IFJ_OBJ_TYPE" t
+    ON t."ID" = substring(c.lock_name FROM '([0-9]+)$')::bigint
+WHERE c.locked_by_node IS NOT NULL
+  AND c.lock_name LIKE '%DefaultImportServiceObjectTypeLockManagerImpl%'
+ORDER BY c.locked_by_node, t."ID";
+
+SELECT
+    s."ID" AS import_id,
+    s."NAME" AS import_name,
+    s."SYNCHRONIZATION_ENABLED" AS enabled,
+    s."SYNCHRONIZATION" AS cron,
+    t."ID" AS object_type_id,
+    t."NAME" AS object_type_name
+FROM "AO_8542F1_IFJ_IMPORT_SRC" s
+JOIN "AO_8542F1_IFJ_IMPORT_SRC_OT" m
+    ON s."ID" = m."IMPORT_SOURCE_ID"
+JOIN "AO_8542F1_IFJ_OBJ_TYPE" t
+    ON m."OBJECT_TYPE_ID" = t."ID"
+WHERE t."ID" IN (538, 542, 544, 546, 580, 1646)
+ORDER BY s."ID", t."ID";
