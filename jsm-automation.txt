@@ -1,30 +1,37 @@
-SELECT table_name
-FROM information_schema.tables
-WHERE table_schema = 'public'
-  AND table_name LIKE 'AO_8542F1%'
-  AND (
-       table_name ILIKE '%IMPORT%'
-    OR table_name ILIKE '%PROGRESS%'
-    OR table_name ILIKE '%LOCK%'
-    OR table_name ILIKE '%HISTORY%'
-    OR table_name ILIKE '%EXEC%'
-    OR table_name ILIKE '%QUEUE%'
-  )
-ORDER BY table_name;
+tail -n 0 -F atlassian-jira.log \
+  | tee "/tmp/$(hostname -s)_$(date +%Y%m%d_%H%M%S).log"
+
+tail -F atlassian-jira.log | grep --line-buffered -Ei \
+'INSIGHT-IMPORT-SOURCE|DefaultImportService|DatabaseClusterLock|MultithreadingClusterLockManagerImpl|Already running|IllegalMonitorStateException|InsightThreadGroup'
+
+\set filename `date +/tmp/clusterlock_%Y%m%d_%H%M%S.txt`
+\o :filename
 
 SELECT
-    table_name,
-    column_name,
-    data_type
-FROM information_schema.columns
-WHERE table_schema = 'public'
-  AND table_name LIKE 'AO_8542F1%'
-  AND (
-       table_name ILIKE '%PROGRESS%'
-    OR table_name ILIKE '%LOCK%'
-    OR table_name ILIKE '%IMPORT%'
-  )
-ORDER BY table_name, ordinal_position;
+    now() AT TIME ZONE 'Asia/Shanghai' AS check_time,
+    c.id,
+    c.lock_name,
+    t."NAME" AS object_type,
+    c.locked_by_node,
+    c.update_time,
+    to_timestamp(c.update_time / 1000.0)
+        AT TIME ZONE 'Asia/Shanghai' AS last_update,
+    round(
+        extract(epoch FROM now()) - c.update_time / 1000.0,
+        2
+    ) AS seconds_since_update
+FROM clusterlockstatus c
+LEFT JOIN "AO_8542F1_IFJ_OBJ_TYPE" t
+    ON t."ID" = substring(c.lock_name FROM '([0-9]+)$')::bigint
+WHERE c.lock_name LIKE
+    '%DefaultImportServiceObjectTypeLockManagerImpl%'
+  AND c.locked_by_node IS NOT NULL
+ORDER BY c.locked_by_node, t."ID";
+
+\watch 10
+
+\set filename `date +/tmp/ldap_import_%Y%m%d_%H%M%S.txt`
+\o :filename
 
 SELECT
     s."ID" AS import_id,
@@ -32,77 +39,20 @@ SELECT
     c.job_id,
     c.cron_expression,
     r.start_time AT TIME ZONE 'Asia/Shanghai' AS last_run,
-    r.run_duration AS duration_ms,
+    round(r.run_duration / 1000.0, 2) AS duration_seconds,
     r.run_outcome,
     r.info_message,
     to_timestamp(c.next_run / 1000.0)
         AT TIME ZONE 'Asia/Shanghai' AS next_run,
     now() AT TIME ZONE 'Asia/Shanghai' AS current_time_bj
-FROM clusteredjob c
-JOIN "AO_8542F1_IFJ_IMPORT_SRC" s
+FROM "AO_8542F1_IFJ_IMPORT_SRC" s
+LEFT JOIN clusteredjob c
     ON c.job_id = 'INSIGHT-IMPORT-SOURCE-' || s."ID"::text
 LEFT JOIN rundetails r
     ON c.job_id = r.job_id
+WHERE s."ID" IN (74, 763, 764, 765)
 ORDER BY s."ID", r.start_time DESC;
 
-WITH import_types AS (
-    SELECT DISTINCT
-        s."ID" AS import_id,
-        s."NAME" AS import_name,
-        m."OBJECT_TYPE_ID" AS type_id
-    FROM "AO_8542F1_IFJ_IMPORT_SRC" s
-    JOIN "AO_8542F1_IFJ_IMPORT_SRC_OT" m
-        ON s."ID" = m."IMPORT_SOURCE_ID"
-    WHERE s."SYNCHRONIZATION_ENABLED" = true
-),
-related_types AS (
-    SELECT
-        import_id,
-        import_name,
-        type_id
-    FROM import_types
+\o
 
-    UNION
 
-    SELECT
-        i.import_id,
-        i.import_name,
-        a."REFERENCE_OBJECT_TYPE_ID"
-    FROM import_types i
-    JOIN "AO_8542F1_IFJ_OBJ_TYPE_ATTR" a
-        ON i.type_id = a."OBJECT_TYPE_ID"
-    WHERE a."REFERENCE_OBJECT_TYPE_ID" IS NOT NULL
-),
-locks AS (
-    SELECT
-        substring(lock_name FROM '([0-9]+)$')::bigint AS type_id,
-        locked_by_node,
-        update_time
-    FROM clusterlockstatus
-    WHERE locked_by_node IS NOT NULL
-      AND lock_name LIKE
-          '%DefaultImportServiceObjectTypeLockManagerImpl%'
-)
-SELECT
-    r.import_id,
-    r.import_name,
-    t."ID" AS object_type_id,
-    t."NAME" AS object_type_name,
-    l.locked_by_node,
-    to_timestamp(l.update_time / 1000.0)
-        AT TIME ZONE 'Asia/Shanghai' AS last_update
-FROM related_types r
-JOIN "AO_8542F1_IFJ_OBJ_TYPE" t
-    ON r.type_id = t."ID"
-JOIN locks l
-    ON r.type_id = l.type_id
-ORDER BY r.import_id, l.locked_by_node, t."ID";
-
-SELECT
-    table_name,
-    column_name,
-    data_type
-FROM information_schema.columns
-WHERE table_schema = 'public'
-  AND table_name = 'clusterlockstatus'
-ORDER BY ordinal_position;
