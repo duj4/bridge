@@ -24,3 +24,22 @@ LEFT JOIN rundetails r
 WHERE s."ID" IN (74, 763, 764, 765, 126, 128, 129, 130)
     OR s."NAME" ILIKE '%EUT%'
 ORDER BY c.next_run, s."ID", r.start_time DESC;
+
+SELECT
+    NOW() AT TIME ZONE 'Asia/Shanghai' AS current_time_bj,
+    p.*
+FROM "AO_8542F1_IFJ_PRG_IN_PRG" p;
+
+\x auto
+
+SELECT *
+FROM "AO_8542F1_IFJ_PRG_IN_PRG"
+WHERE "PROGRESS_ID" IS NULL;
+
+SELECT
+    column_name,
+    data_type,
+    is_nullable
+FROM information_schema.columns
+WHERE table_name = 'AO_8542F1_IFJ_PRG_IN_PRG'
+ORDER BY ordinal_position;
