@@ -8,3 +8,23 @@ jq -r '
 ' "$(ls -t *.jsonl | head -1)" |
 sort -nu |
 column -t -s $'\t'
+
+jq -rs '
+  [.[].in_progress.records[]? |
+   select(.progress_id == "imports||74")] |
+  last |
+  .steps_status | fromjson |
+  .progressSteps | to_entries[] |
+  [
+    .key,
+    .value.stepDescription,
+    .value.totalWorkUnits,
+    .value.currentWorkUnits,
+    (if .value.finishedDate and .value.startDate
+     then ((.value.finishedDate - .value.startDate) / 1000)
+     else "N/A" end)
+  ] | @tsv
+' "$(ls -t *.jsonl | head -1)" |
+column -t -s $'\t'
+
+
