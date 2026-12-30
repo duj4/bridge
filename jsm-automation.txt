@@ -1,19 +1,26 @@
-    'in_progress', (
-        SELECT jsonb_build_object(
-            'count', COUNT(*),
-            'records', COALESCE(
-                jsonb_agg(
-                    jsonb_build_object(
-                        'id', p."ID",
-                        'node_id', p."NODE_ID",
-                        'progress_id', p."PROGRESS_ID",
-                        'executed_as', p."EXECUTED_AS_USER_KEY",
-                        'started', p."STARTED",
-                        'steps_status', p."STEPS_STATUS"
-                    ) ORDER BY p."STARTED", p."ID"
-                ),
-                '[]'::jsonb
-            )
-        )
-        FROM "AO_8542F1_IFJ_PRG_IN_PRG" p
-    ),
+SELECT
+    indexname,
+    indexdef
+FROM pg_indexes
+WHERE tablename = 'AO_8542F1_IFJ_OBJ_HIST';
+
+SELECT
+    relname,
+    pg_size_pretty(pg_table_size(relid)) AS table_size,
+    pg_size_pretty(pg_indexes_size(relid)) AS indexes_size,
+    pg_size_pretty(pg_total_relation_size(relid)) AS total_size,
+    n_live_tup,
+    n_dead_tup,
+    seq_scan,
+    seq_tup_read,
+    idx_scan,
+    last_autovacuum,
+    last_autoanalyze
+FROM pg_stat_user_tables
+WHERE relname = 'AO_8542F1_IFJ_OBJ_HIST';
+
+jq -r '
+  .in_progress.records[]? |
+  [.started, .node_id, .id, .progress_id] |
+  @tsv
+' "$(ls -t *.jsonl | head -1)" | sort -u
