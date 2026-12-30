@@ -1,55 +1,10 @@
-SELECT
-    c.relname,
-    c.reltuples::bigint AS estimated_rows,
-    c.relpages,
-    c.reloptions,
-    s.n_live_tup,
-    s.n_dead_tup,
-    s.n_mod_since_analyze,
-    s.last_vacuum,
-    s.last_autovacuum,
-    s.last_analyze,
-    s.last_autoanalyze,
-    s.vacuum_count,
-    s.autovacuum_count,
-    s.analyze_count,
-    s.autoanalyze_count,
-    d.stats_reset
-FROM pg_class c
-JOIN pg_stat_user_tables s ON c.oid = s.relid
-JOIN pg_stat_database d ON d.datname = current_database()
-WHERE c.relname = 'AO_8542F1_IFJ_OBJ_HIST';
-
-SELECT
-    indexrelname,
-    pg_size_pretty(pg_relation_size(indexrelid)) AS index_size,
-    idx_scan,
-    idx_tup_read,
-    idx_tup_fetch,
-    last_idx_scan
-FROM pg_stat_user_indexes
-WHERE relname = 'AO_8542F1_IFJ_OBJ_HIST'
-ORDER BY idx_scan DESC;
-
 jq -r '
-  .time[11:19] as $t |
   .in_progress.records[]? |
-  (.steps_status | fromjson) as $p |
-  [
-    $t,
-    .node_id,
-    .progress_id,
-    .id,
-    $p.stepIndex,
-    $p.progressSteps[$p.stepIndex].stepDescription
-  ] | @tsv
-' "$(ls -t *.jsonl | head -1)" |
-awk -F '\t' '!seen[$4 FS $5]++' |
-column -t -s $'\t'
-
-jq -nr '
-  first(inputs | .in_progress.records[]?) |
+  select(.progress_id == "imports||74") |
   .steps_status | fromjson |
   .progressSteps | to_entries[] |
+  select(.value.stepDescription != "Placeholder") |
   [.key, .value.stepDescription] | @tsv
-' "$(ls -t *.jsonl | head -1)"
+' "$(ls -t *.jsonl | head -1)" |
+sort -nu |
+column -t -s $'\t'
