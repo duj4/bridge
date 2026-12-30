@@ -1,45 +1,19 @@
-SELECT
-    s."ID" AS import_id,
-    s."NAME" AS import_name,
-    c.cron_expression,
-    r.start_time AT TIME ZONE 'Asia/Shanghai'
-        AS start_time,
-    (r.start_time + r.run_duration * interval '1 millisecond')
-        AT TIME ZONE 'Asia/Shanghai' AS end_time,
-    ROUND(r.run_duration / 1000.0, 2)
-        AS duration_seconds,
-    ROUND(r.run_duration / 60000.0, 2)
-        AS duration_minutes,
-    r.run_outcome,
-    r.info_message,
-    TO_TIMESTAMP(c.next_run / 1000.0)
-        AT TIME ZONE 'Asia/Shanghai' AS next_run,
-    NOW() AT TIME ZONE 'Asia/Shanghai'
-        AS current_time_bj
-FROM "AO_8542F1_IFJ_IMPORT_SRC" s
-LEFT JOIN clusteredjob c
-    ON c.job_id = 'INSIGHT-IMPORT-SOURCE-' || s."ID"::text
-LEFT JOIN rundetails r
-    ON c.job_id = r.job_id
-WHERE s."ID" IN (74, 763, 764, 765, 126, 128, 129, 130)
-    OR s."NAME" ILIKE '%EUT%'
-ORDER BY c.next_run, s."ID", r.start_time DESC;
-
-SELECT
-    NOW() AT TIME ZONE 'Asia/Shanghai' AS current_time_bj,
-    p.*
-FROM "AO_8542F1_IFJ_PRG_IN_PRG" p;
-
-\x auto
-
-SELECT *
-FROM "AO_8542F1_IFJ_PRG_IN_PRG"
-WHERE "PROGRESS_ID" IS NULL;
-
-SELECT
-    column_name,
-    data_type,
-    is_nullable
-FROM information_schema.columns
-WHERE table_name = 'AO_8542F1_IFJ_PRG_IN_PRG'
-ORDER BY ordinal_position;
+    'in_progress', (
+        SELECT jsonb_build_object(
+            'count', COUNT(*),
+            'records', COALESCE(
+                jsonb_agg(
+                    jsonb_build_object(
+                        'id', p."ID",
+                        'node_id', p."NODE_ID",
+                        'progress_id', p."PROGRESS_ID",
+                        'executed_as', p."EXECUTED_AS_USER_KEY",
+                        'started', p."STARTED",
+                        'steps_status', p."STEPS_STATUS"
+                    ) ORDER BY p."STARTED", p."ID"
+                ),
+                '[]'::jsonb
+            )
+        )
+        FROM "AO_8542F1_IFJ_PRG_IN_PRG" p
+    ),
