@@ -1,23 +1,26 @@
-timer:
-
-[Unit]
-Description=Schedule JSM PostgreSQL monitoring
-
-[Timer]
-OnCalendar=*-*-* 02:55:00 Asia/Shanghai
-AccuracySec=1s
-Persistent=false
-Unit=jsm-pg-sample.service
-
-[Install]
-WantedBy=timers.target
-
-service:
-
-[Unit]
-Description=JSM PostgreSQL activity and lock monitoring
-
-[Service]
-Type=oneshot
-ExecStart=/bin/bash %h/jsm-pg-sample.sh
-TimeoutStartSec=25min
+SELECT
+    s."ID" AS import_id,
+    s."NAME" AS import_name,
+    c.cron_expression,
+    r.start_time AT TIME ZONE 'Asia/Shanghai'
+        AS start_time,
+    (r.start_time + r.run_duration * interval '1 millisecond')
+        AT TIME ZONE 'Asia/Shanghai' AS end_time,
+    ROUND(r.run_duration / 1000.0, 2)
+        AS duration_seconds,
+    ROUND(r.run_duration / 60000.0, 2)
+        AS duration_minutes,
+    r.run_outcome,
+    r.info_message,
+    TO_TIMESTAMP(c.next_run / 1000.0)
+        AT TIME ZONE 'Asia/Shanghai' AS next_run,
+    NOW() AT TIME ZONE 'Asia/Shanghai'
+        AS current_time_bj
+FROM "AO_8542F1_IFJ_IMPORT_SRC" s
+LEFT JOIN clusteredjob c
+    ON c.job_id = 'INSIGHT-IMPORT-SOURCE-' || s."ID"::text
+LEFT JOIN rundetails r
+    ON c.job_id = r.job_id
+WHERE s."ID" IN (74, 763, 764, 765, 126, 128, 129, 130)
+    OR s."NAME" ILIKE '%EUT%'
+ORDER BY c.next_run, s."ID", r.start_time DESC;
